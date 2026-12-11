@@ -14,7 +14,7 @@
  * response body as `data`.
  */
 
-export function createClient({ baseUrl, appName, origin }) {
+export function createClient({ baseUrl, appName, origin, credentials }) {
   if (!baseUrl) throw new Error('createClient: baseUrl is required');
   if (!appName) throw new Error('createClient: appName is required');
 
@@ -24,6 +24,7 @@ export function createClient({ baseUrl, appName, origin }) {
   async function call(path, options = {}) {
     const response = await fetch(`${base}${path}`, {
       ...options,
+      ...(credentials ? { credentials } : {}),
       headers: { ...extraHeaders, ...options.headers },
     });
     const isJson = (response.headers.get('Content-Type') || '').includes('json');
@@ -42,19 +43,19 @@ export function createClient({ baseUrl, appName, origin }) {
   }
 
   return {
-    /** GET /{app}/{api}?params - returns parsed JSON */
-    get(api, params = {}) {
+    /** GET /{app}/{api}?params - returns parsed JSON. headers: extra request headers */
+    get(api, params = {}, headers = {}) {
       const query = new URLSearchParams(
         Object.entries(params).filter(([, v]) => v !== undefined && v !== null)
       );
-      return call(`/${api}${query.toString() ? `?${query}` : ''}`);
+      return call(`/${api}${query.toString() ? `?${query}` : ''}`, { headers });
     },
 
-    /** POST /{app}/{api} with a JSON body */
-    post(api, body) {
+    /** POST /{app}/{api} with a JSON body. headers: extra request headers */
+    post(api, body, headers = {}) {
       return call(`/${api}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(body),
       });
     },

@@ -302,6 +302,33 @@ apis: {
 
 Supported values for `in` are `query`, `header`, and `body`. The `name` value is the query parameter, header, or body field name the upstream API expects.
 
+### Header Forwarding and Credentials
+
+By default the proxy strips all client headers. Two opt-in features let session-based APIs work too:
+
+```js
+apis: {
+  account: {
+    url: 'https://api.example.com/v1/me',
+    secret: 'MYBLOG_ACCOUNT_KEY',
+    method: 'GET',
+    passHeaders: ['Authorization'], // forward these client headers to the upstream
+    auth: { in: 'query', name: 'key' }, // the proxy secret can coexist in another place
+    credentials: true, // or set credentials: true at app level
+  }
+}
+```
+
+- `passHeaders` is an explicit whitelist: only the listed headers are forwarded. Infrastructure headers (`Host`, `Content-Length`, `Connection`, `Transfer-Encoding`, `Set-Cookie`) are never forwarded even if listed.
+- `credentials: true` makes the Worker answer with the exact origin echo plus `Access-Control-Allow-Credentials: true` and `Vary: Origin`, so browsers may send cookies and `Authorization` in credentialed mode. If an app sets `credentials: true`, its KV responses use it as well.
+
+In the client, pass per-user headers on each call:
+
+```js
+const env = createClient({ baseUrl, appName: 'myblog', credentials: 'include' });
+const me = await env.get('account', {}, { Authorization: `Bearer ${jwt}` });
+```
+
 ### GET Requests
 
 ```js

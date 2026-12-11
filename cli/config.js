@@ -115,6 +115,9 @@ export function validateConfig(config) {
     if (appConfig.kv !== undefined && typeof appConfig.kv !== 'boolean') {
       errors.push(`${appName}: kv must be a boolean`);
     }
+    if (appConfig.credentials !== undefined && typeof appConfig.credentials !== 'boolean') {
+      errors.push(`${appName}: credentials must be a boolean`);
+    }
     if (appConfig.kv && 'kv' in (appConfig.apis || {})) {
       errors.push(`${appName}: API name "kv" is reserved for storage`);
     }
@@ -163,6 +166,21 @@ export function validateConfig(config) {
         if (!Array.isArray(apiConfig.bodyFields)) {
           errors.push(`${prefix}: bodyFields must be an array`);
         }
+      }
+
+      // Validate header forwarding
+      if (apiConfig.passHeaders !== undefined) {
+        if (
+          !Array.isArray(apiConfig.passHeaders) ||
+          !apiConfig.passHeaders.every((h) => typeof h === 'string' && h)
+        ) {
+          errors.push(`${prefix}: passHeaders must be an array of header names`);
+        }
+      }
+
+      // Validate credentials mode
+      if (apiConfig.credentials !== undefined && typeof apiConfig.credentials !== 'boolean') {
+        errors.push(`${prefix}: credentials must be a boolean`);
       }
 
       // Validate secret placement

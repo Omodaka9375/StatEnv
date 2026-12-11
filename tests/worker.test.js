@@ -256,7 +256,8 @@ describe('StatEnv Worker', () => {
       // May also get 429 if rate limited from previous tests
       // Metadata headers are only added on successful API responses
       // This test validates the Worker logic exists, even if external API fails
-      expect([200, 429, 502, 504]).toContain(response.status);
+      // 401 = proxy reached upstream, which rejects the fake key
+      expect([200, 401, 429, 502, 504]).toContain(response.status);
 
       // If API succeeded (won't happen in tests), headers would be present
       if (response.status === 200) {
@@ -273,7 +274,8 @@ describe('StatEnv Worker', () => {
       // External API calls will fail in tests (502/504)
       // May also get 429 if rate limited from previous tests
       // Cache headers are only added on successful API responses
-      expect([200, 429, 502, 504]).toContain(response.status);
+      // 401 = proxy reached upstream, which rejects the fake key
+      expect([200, 401, 429, 502, 504]).toContain(response.status);
 
       // If API succeeded (won't happen in tests), cache headers would be present
       if (response.status === 200) {

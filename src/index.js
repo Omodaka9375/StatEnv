@@ -177,7 +177,7 @@ async function handleRequest(request, env, ctx, config) {
         response.headers.set('X-RateLimit-Limit', RATE_LIMIT.maxRequests.toString());
         response.headers.set('X-RateLimit-Remaining', rateLimit.remaining.toString());
         response.headers.set('X-RateLimit-Reset', rateLimit.resetAt.toString());
-        return addCORSHeaders(response, origin);
+        return addCORSHeaders(response, origin, apiConfig.credentials || appConfig.credentials);
       }
       console.log(`Cache MISS for ${appName}/${apiName}`);
     }
@@ -221,6 +221,19 @@ async function handleRequest(request, env, ctx, config) {
       },
       signal: controller.signal,
     };
+
+    // Forward whitelisted client headers (per-user auth like JWTs).
+    // Infrastructure headers are never forwarded; the secret (below) wins
+    // on name collision.
+    if (apiConfig.passHeaders) {
+      for (const name of apiConfig.passHeaders) {
+        if (FORBIDDEN_FORWARD_HEADERS.has(name.toLowerCase())) continue;
+        const value = request.headers.get(name);
+        if (value !== null) {
+          proxyOptions.headers[name] = value;
+        }
+      }
+    }
 
     if (auth.in === 'header') {
       proxyOptions.headers[auth.name] = secretValue;
@@ -274,7 +287,7 @@ async function handleRequest(request, env, ctx, config) {
         ctx.waitUntil(cache.put(cacheKey, response.clone()));
       }
 
-      return addCORSHeaders(response, origin);
+      return addCORSHeaders(response, origin, apiConfig.credentials || appConfig.credentials);
     } catch (fetchError) {
       clearTimeout(timeout);
 
@@ -333,10 +346,15 @@ async function handleKV(request, env, appName, keyParts, appConfig, origin, rate
             status: 404,
             headers: { 'Content-Type': 'application/json', ...rateHeaders },
           }),
-          origin
+          origin,
+          appConfig.credentials
         );
       }
-      return addCORSHeaders(new Response(value, { headers: rateHeaders }), origin);
+      return addCORSHeaders(
+        new Response(value, { headers: rateHeaders }),
+        origin,
+        appConfig.credentials
+      );
     }
 
     if (method === 'PUT' || method === 'POST') {
@@ -347,7 +365,8 @@ async function handleKV(request, env, appName, keyParts, appConfig, origin, rate
             status: 413,
             headers: { 'Content-Type': 'application/json', ...rateHeaders },
           }),
-          origin
+          origin,
+          appConfig.credentials
         );
       }
       await env.KV.put(namespacedKey, value);
@@ -355,7 +374,8 @@ async function handleKV(request, env, appName, keyParts, appConfig, origin, rate
         new Response(JSON.stringify({ ok: true, key }), {
           headers: { 'Content-Type': 'application/json', ...rateHeaders },
         }),
-        origin
+        origin,
+        appConfig.credentials
       );
     }
 
@@ -365,7 +385,8 @@ async function handleKV(request, env, appName, keyParts, appConfig, origin, rate
         new Response(JSON.stringify({ ok: true, key }), {
           headers: { 'Content-Type': 'application/json', ...rateHeaders },
         }),
-        origin
+        origin,
+        appConfig.credentials
       );
     }
 
@@ -376,30 +397,53 @@ async function handleKV(request, env, appName, keyParts, appConfig, origin, rate
   }
 }
 
+// Client-controlled headers that must never reach the upstream API
+const FORBIDDEN_FORWARD_HEADERS = new Set([
+  'host',
+  'content-length',
+  'content-type',
+  'connection',
+  'transfer-encoding',
+  'set-cookie',
+]);
+
 /**
  * Handle CORS preflight requests
  */
 function handleCORS(request) {
-  const origin = request.headers.get('Origin') || '*';
+  const origin = request.headers.get('Origin');
 
-  return new Response(null, {
-    status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Max-Age': '86400',
-    },
-  });
+  const headers = {
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+  };
+
+  if (origin) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+    headers['Vary'] = 'Origin';
+  } else {
+    headers['Access-Control-Allow-Origin'] = '*';
+  }
+
+  return new Response(null, { status: 204, headers });
 }
 
 /**
- * Add CORS headers to response
+ * Add CORS headers to response. With credentials, the origin is echoed
+ * exactly (never *) and Access-Control-Allow-Credentials is sent.
  */
-function addCORSHeaders(response, origin) {
+function addCORSHeaders(response, origin, credentials = false) {
   const newResponse = new Response(response.body, response);
-  newResponse.headers.set('Access-Control-Allow-Origin', origin || '*');
-  newResponse.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  if (credentials && origin) {
+    newResponse.headers.set('Access-Control-Allow-Origin', origin);
+    newResponse.headers.set('Access-Control-Allow-Credentials', 'true');
+    newResponse.headers.append('Vary', 'Origin');
+  } else {
+    newResponse.headers.set('Access-Control-Allow-Origin', origin || '*');
+  }
+  newResponse.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   return newResponse;
 }
 
