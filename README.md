@@ -13,7 +13,7 @@ Two ways to run it:
 
 ## What Is StatEnv?
 
-StatEnv is a Cloudflare Worker that proxies API requests for your static websites. Instead of exposing API keys in your frontend code, the Worker keeps secrets secure and makes API calls on your behalf.
+StatEnv is a Worker that proxies API requests for your static websites. Instead of exposing API keys in your frontend code, the Worker keeps secrets secure and makes API calls on your behalf.
 
 ### The Problem
 
