@@ -13,7 +13,7 @@ Two ways to run it:
 
 ## What Is StatEnv?
 
-StatEnv is a Worker that proxies API requests for your static websites. Instead of exposing API keys in your frontend code, the Worker keeps secrets secure and makes API calls on your behalf.
+StatEnv is an API proxy for your static websites that runs on Cloudflare Workers or on your own server (Node.js). Instead of exposing API keys in your frontend code, the proxy keeps secrets secure and makes API calls on your behalf.
 
 ### The Problem
 
@@ -37,10 +37,10 @@ const apiKey = import.meta.env.VITE_API_KEY; // -> becomes "sk_live_abc123"
 StatEnv keeps secrets on the server and proxies requests:
 
 ```js
-// SECURE: API key never leaves the Worker!
+// SECURE: API key never leaves the proxy!
 const response = await fetch('https://worker.dev/myapp/weather?q=London');
 const data = await response.json();
-// Worker adds secret key and calls the real API
+// StatEnv adds the secret key and calls the real API
 ```
 
 ---
@@ -55,6 +55,9 @@ statenv add-app
 
 # Deploy to Cloudflare
 statenv deploy
+
+# Run self-hosted on your own server (no Cloudflare)
+statenv serve
 
 # Watch real-time logs
 statenv tail
@@ -75,29 +78,27 @@ See [cli/README.md](cli/README.md) for complete CLI documentation.
 
 ### 1. Configure API Endpoints
 
-Edit `src/index.js` to define which APIs your apps can access:
+Define which APIs your apps can access. The config shape is the same everywhere:
 
-```js
-const APP_CONFIG = {
-  myblog: {
-    origins: ['https://myblog.com', 'http://localhost:3000'],
-    apis: {
-      weather: {
-        url: 'https://api.weatherapi.com/v1/current.json',
-        secret: 'MYBLOG_WEATHER_KEY',
-        method: 'GET',
-        params: ['q'], // Allowed query params
-        cache: 300, // Cache for 5 minutes
-      },
-      analytics: {
-        url: 'https://api.example.com/track',
-        secret: 'MYBLOG_ANALYTICS_KEY',
-        method: 'POST',
-        bodyFields: ['event', 'data'], // Allowed body fields
-      },
-    },
-  },
-};
+- **Self-hosted (npm)**: a `statenv.config.json` file next to your project (see [Self-Hosting](#self-hosting-nodejs))
+- **Cloudflare**: the `APP_CONFIG` object in `src/index.js`
+
+```json
+{
+  "myblog": {
+    "origins": ["https://myblog.com", "http://localhost:3000"],
+    "kv": true,
+    "apis": {
+      "weather": {
+        "url": "https://api.weatherapi.com/v1/current.json",
+        "secret": "MYBLOG_WEATHER_KEY",
+        "method": "GET",
+        "params": ["q"],
+        "cache": 300
+      }
+    }
+  }
+}
 ```
 
 ### 2. Deploy the Worker
@@ -114,31 +115,36 @@ wrangler secret put MYBLOG_ANALYTICS_KEY
 wrangler deploy
 ```
 
+For self-hosting instead, see [Self-Hosting (Node.js)](#self-hosting-nodejs) - secrets become environment variables, no `wrangler` needed.
+
 ### 3. Use in Your Static Site
 
-Just use plain `fetch` - no library needed!
+Install the client helper (or load it from a CDN - see [Client Helper](#client-helper)):
 
-```html
-<script>
-  const WORKER_URL = 'https://statenv.yourname.workers.dev';
-  const APP_NAME = 'myblog';
-
-  // GET request
-  const response = await fetch(`${WORKER_URL}/${APP_NAME}/weather?q=London`);
-  const weather = await response.json();
-  console.log(weather.current.temp_c);
-
-  // POST request
-  await fetch(`${WORKER_URL}/${APP_NAME}/analytics`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      event: 'page_view',
-      data: { page: '/home' }
-    })
-  });
-</script>
+```bash
+npm install statenv
 ```
+
+```js
+import { createClient } from 'statenv/client';
+
+const env = createClient({
+  baseUrl: 'https://statenv.yourname.workers.dev', // or your self-hosted domain
+  appName: 'myblog',
+});
+
+// GET request
+const weather = await env.get('weather', { q: 'London' });
+console.log(weather.current.temp_c);
+
+// POST request
+await env.post('analytics', { event: 'page_view', data: { page: '/home' } });
+
+// Key-value storage (requires kv: true)
+await env.kv.put('visits', 1);
+```
+
+No SDK? Plain `fetch` works too - see [Usage Examples](#usage-examples).
 
 ---
 
@@ -157,20 +163,20 @@ Browser -> External API (with exposed secret)
 ### StatEnv Approach (SECURE)
 
 ```
-Browser -> StatEnv Worker -> External API (with secret)
+Browser -> StatEnv -> External API (with secret)
 ```
 
-- Secrets stay on the Cloudflare Worker
+- Secrets stay on the proxy (Worker or Node server)
 - Users never see the API keys
 - Origin validation prevents abuse
 
 ### Request Flow
 
-1. **Client calls Worker**: `env.get('weather', { q: 'London' })`
-2. **Worker validates origin**: Checks if request is from an allowed domain
-3. **Worker adds secret**: Fetches `MYBLOG_WEATHER_KEY` from secure storage
-4. **Worker calls real API**: `api.weatherapi.com?key=SECRET&q=London`
-5. **Worker returns data**: Client gets the response, never the key
+1. **Client calls the proxy**: `env.get('weather', { q: 'London' })`
+2. **Proxy validates origin**: Checks if request is from an allowed domain
+3. **Proxy adds the secret**: Fetches `MYBLOG_WEATHER_KEY` from secure storage
+4. **Proxy calls the real API**: `api.weatherapi.com?key=SECRET&q=London`
+5. **Proxy returns data**: Client gets the response, never the key
 
 ---
 
@@ -194,7 +200,7 @@ Browser -> StatEnv Worker -> External API (with secret)
 - **No DevTools exposure** - Users cannot extract keys
 - **Fast** - Global edge caching reduces API calls
 - **Rate limiting** - Prevents abuse per IP or app
-- **Multi-app** - One Worker serves many static sites
+- **Multi-app** - One proxy serves many static sites
 - **Cost saving** - Cache reduces external API usage
 - **Free tier friendly** - Cloudflare's generous limits
 - **Easy rotation** - Update secrets without redeploying sites
@@ -208,9 +214,12 @@ Browser -> StatEnv Worker -> External API (with secret)
 Skip hand-built URLs. `createClient` works in the browser (ESM) and Node 18+, with zero dependencies:
 
 ```js
-import { createClient } from 'statenv/src/client.js';
-// or in a browser, straight from the npm package via a CDN:
-// import { createClient } from 'https://cdn.jsdelivr.net/npm/statenv@1/src/client.js';
+// From the npm package (Node and all bundlers)
+import { createClient } from 'statenv/client';
+
+// Or in a browser, straight from a CDN, no install:
+import { createClient } from 'https://esm.sh/statenv@1/client';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/statenv@1/src/client.js';
 
 const env = createClient({
   baseUrl: 'https://statenv.example.com',
@@ -255,14 +264,18 @@ const APP_CONFIG = {
 const APP_CONFIG = {
   appName: {
     origins: ['https://yourdomain.com'], // Allowed domains
+    kv: true, // Optional: enables /appName/kv/{key} storage
+    credentials: true, // Optional: credentialed CORS for all APIs in this app
     apis: {
       apiName: {
         url: 'https://api.external.com/endpoint', // Real API URL
-        secret: 'APPNAME_SECRETNAME', // Wrangler secret name
+        secret: 'APPNAME_SECRETNAME', // Secret env var name
         method: 'GET', // or 'POST'
         params: ['param1', 'param2'], // Allowed query params (GET)
         bodyFields: ['field1', 'field2'], // Allowed body fields (POST)
         cache: 300, // Cache seconds (optional)
+        passHeaders: ['Authorization'], // Client headers forwarded to the upstream (optional)
+        passCookies: true, // Copy upstream Set-Cookie back to the browser (optional)
         // Optional secret placement. Default: query param "key" (GET),
         // body field "key" (POST). Override for APIs like Stripe:
         auth: { in: 'header', name: 'Authorization' }, // 'query' | 'header' | 'body'
@@ -272,21 +285,25 @@ const APP_CONFIG = {
 };
 ```
 
+The same object is the content of `statenv.config.json` for self-hosting (plain JSON, no comments).
+
 ### Secret Naming Convention
 
 Secrets follow the pattern: `{APPNAME}_{SECRETNAME}`
 
 ```bash
-# For app "myblog" and secret "WEATHER_KEY"
+# Cloudflare
 wrangler secret put MYBLOG_WEATHER_KEY
-
-# For app "myshop" and secret "STRIPE_KEY"
 wrangler secret put MYSHOP_STRIPE_KEY
+
+# Self-hosted: environment variables (e.g. in /etc/statenv.env)
+MYBLOG_WEATHER_KEY=...
+MYSHOP_STRIPE_KEY=...
 ```
 
 ### Secret Placement
 
-By default the Worker sends the secret as a query parameter named `key` for GET requests and as a body field named `key` for POST requests. To target APIs that expect credentials elsewhere, set the optional `auth` property:
+By default the proxy sends the secret as a query parameter named `key` for GET requests and as a body field named `key` for POST requests. To target APIs that expect credentials elsewhere, set the optional `auth` property:
 
 ```js
 apis: {
@@ -304,7 +321,7 @@ Supported values for `in` are `query`, `header`, and `body`. The `name` value is
 
 ### Header Forwarding and Credentials
 
-By default the proxy strips all client headers. Two opt-in features let session-based APIs work too:
+By default the proxy strips all client headers. Three opt-in features let session-based APIs work too:
 
 ```js
 apis: {
@@ -314,6 +331,7 @@ apis: {
     method: 'GET',
     passHeaders: ['Authorization'], // forward these client headers to the upstream
     auth: { in: 'query', name: 'key' }, // the proxy secret can coexist in another place
+    passCookies: true, // copy upstream Set-Cookie back to the browser
     credentials: true, // or set credentials: true at app level
   }
 }
@@ -321,7 +339,7 @@ apis: {
 
 - `passHeaders` is an explicit whitelist: only the listed headers are forwarded. Infrastructure headers (`Host`, `Content-Length`, `Connection`, `Transfer-Encoding`, `Set-Cookie`) are never forwarded even if listed.
 - `passCookies: true` copies the upstream's `Set-Cookie` headers back to the browser (use with `credentials: true`). Responses from such APIs are never cached. Off by default.
-- `credentials: true` makes the Worker answer with the exact origin echo plus `Access-Control-Allow-Credentials: true` and `Vary: Origin`, so browsers may send cookies and `Authorization` in credentialed mode. If an app sets `credentials: true`, its KV responses use it as well.
+- `credentials: true` makes the proxy answer with the exact origin echo plus `Access-Control-Allow-Credentials: true` and `Vary: Origin`, so browsers may send cookies and `Authorization` in credentialed mode. If an app sets `credentials: true`, its KV responses use it as well.
 
 In the client, pass per-user headers on each call:
 
@@ -348,7 +366,7 @@ Client usage:
 
 ```js
 await env.get('weather', { q: 'London', lang: 'en' });
-// Worker calls: api.weatherapi.com?key=SECRET&q=London&lang=en
+// Proxy calls: api.weatherapi.com?key=SECRET&q=London&lang=en
 ```
 
 ### POST Requests
@@ -382,11 +400,22 @@ await env.post('analytics', {
 StatEnv/
 ├── README.md              <- You are here
 ├── LICENSE                <- Apache 2.0
-├── wrangler.toml          <- Worker configuration
-├── package.json           <- npm scripts
+├── wrangler.toml          <- Cloudflare Worker configuration
+├── statenv.config.json    <- Example config (self-hosted npm use)
+├── package.json           <- npm scripts and exports
 │
 ├── src/
-│   └── index.js           <- Worker proxy code
+│   ├── index.js           <- Proxy handler (APP_CONFIG, routes, storage)
+│   ├── serve.js           <- Self-hosted Node entrypoint (statenv serve / node src/serve.js)
+│   └── client.js          <- Browser/Node client helper (statenv/client)
+│
+├── cli/
+│   ├── statenv.js         <- CLI entrypoint (npm i -g statenv)
+│   └── config.js          <- Config IO and validation
+│
+├── deploy/
+│   ├── statenv.service    <- systemd unit (self-hosting)
+│   └── Caddyfile          <- TLS termination (self-hosting)
 │
 ├── docs/
 │   ├── MONITORING.md      <- Complete monitoring guide
@@ -394,7 +423,8 @@ StatEnv/
 │
 └── tests/
     ├── README.md          <- Test documentation
-    └── worker.test.js     <- Integration tests
+    ├── worker.test.js     <- Cloudflare Worker tests (unstable_dev)
+    └── selfhost.test.js   <- Self-host tests (local echo upstream)
 ```
 
 ## Self-Hosting (Node.js)
@@ -483,6 +513,9 @@ pnpm run test:watch
 - CORS handling (OPTIONS preflight)
 - Response headers (X-StatEnv-_, X-RateLimit-_)
 - Error handling (proper JSON errors)
+- Storage: KV roundtrip, per-app isolation, key validation
+- Header forwarding and credentials (against a local echo upstream)
+- Set-Cookie passthrough (with passCookies and without)
 
 See [tests/README.md](tests/README.md) for details.
 
@@ -523,50 +556,46 @@ pnpm run deploy
 
 ## Usage Examples
 
+All examples use the client helper from the [Client Helper](#client-helper) section:
+
+```js
+import { createClient } from 'statenv/client';
+
+const env = createClient({ baseUrl: 'https://statenv.me.workers.dev', appName: 'myblog' });
+```
+
 ### Weather API (GET)
 
 ```js
-const WORKER_URL = 'https://statenv.me.workers.dev';
-const APP_NAME = 'myblog';
-
-// Get weather for London
-const response = await fetch(`${WORKER_URL}/${APP_NAME}/weather?q=London`);
-const weather = await response.json();
+const weather = await env.get('weather', { q: 'London' });
 console.log(`${weather.location.name}: ${weather.current.temp_c}C`);
 ```
 
 ### Analytics Tracking (POST)
 
 ```js
-// Track page views
-await fetch(`${WORKER_URL}/${APP_NAME}/analytics`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    event: 'page_view',
-    data: {
-      page: window.location.pathname,
-      timestamp: Date.now(),
-    },
-  }),
+await env.post('analytics', {
+  event: 'page_view',
+  data: { page: window.location.pathname, timestamp: Date.now() },
 });
 ```
 
 ### Multiple APIs
 
 ```js
-// Call different endpoints
-const weather = await fetch(`${WORKER_URL}/${APP_NAME}/weather?q=London`).then((r) => r.json());
+const weather = await env.get('weather', { q: 'London' });
+const forecast = await env.get('forecast', { q: 'London', days: 3 });
+await env.post('analytics', { event: 'api_call' });
+```
 
-const forecast = await fetch(`${WORKER_URL}/${APP_NAME}/forecast?q=London&days=3`).then((r) =>
-  r.json()
-);
+### Without the helper (plain fetch)
 
-await fetch(`${WORKER_URL}/${APP_NAME}/analytics`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ event: 'api_call' }),
-});
+```js
+const WORKER_URL = 'https://statenv.me.workers.dev';
+const APP_NAME = 'myblog';
+
+const response = await fetch(`${WORKER_URL}/${APP_NAME}/weather?q=London`);
+const weather = await response.json();
 ```
 
 ---
@@ -588,11 +617,11 @@ apis: {
 
 **How it works:**
 
-1. **First request**: Worker -> External API -> Cache + Return
-2. **Subsequent requests**: Worker -> Cache -> Return (instant)
+1. **First request**: Proxy -> External API -> Cache + Return
+2. **Subsequent requests**: Proxy -> Cache -> Return (instant)
 3. **After cache expires**: Repeat from step 1
 
-Only GET requests are cached (the Cache API does not cache other methods). The cache key contains the request path plus the whitelisted params only, so unrelated query parameters never create duplicate cache entries, and the secret is never part of the key.
+Only GET requests are cached (the Cache API does not cache other methods). The cache key contains the request path plus the whitelisted params only, so unrelated query parameters never create duplicate cache entries, and the secret is never part of the key. Responses from `passCookies` APIs are never cached.
 
 **Benefits:**
 
@@ -664,7 +693,7 @@ myblog: {
     'https://myblog.com',
     'https://www.myblog.com',
     'http://localhost:3000', // For development
-  ];
+  ],
 }
 ```
 
@@ -699,22 +728,22 @@ Each app/API can use different secrets. If one is compromised, others remain saf
 ## FAQ
 
 **Q: Is this more secure than .env files?**
-A: **Yes!** With .env, secrets are bundled into JavaScript where users can extract them. With StatEnv, secrets never leave the Worker.
+A: **Yes!** With .env, secrets are bundled into JavaScript where users can extract them. With StatEnv, secrets never leave the proxy.
 
 **Q: Does this add latency?**
 A: First request adds ~20-50ms for the proxy hop. But with caching enabled, subsequent requests are served from Cloudflare's edge cache and are actually **faster** than calling the API directly!
 
 **Q: Can users still abuse my APIs?**
-A: You can add rate limiting in the Worker (per origin, per IP, etc.). Much harder to abuse than exposed keys.
+A: Rate limiting and origin validation are built in. Much harder to abuse than exposed keys.
 
-**Q: What if my Worker goes down?**
+**Q: What if the proxy goes down?**
 A: Cloudflare Workers have 99.99%+ uptime. Much more reliable than exposing keys that can be stolen forever.
 
 **Q: How many API calls can I make?**
 A: Cloudflare free tier allows 100,000 requests/day. Plenty for most use cases.
 
 **Q: Can I use this with any API?**
-A: Yes! Just configure the endpoint URL, method, and parameters in the Worker config.
+A: Yes! Just configure the endpoint URL, method, and parameters in the config.
 
 **Q: What about API rate limits?**
 A: The built-in caching dramatically reduces external API calls. If 1000 users request weather data within 5 minutes, the external API is only called once!
@@ -736,15 +765,18 @@ origins: ['https://yourdomain.com', 'http://localhost:3000'];
 
 ### "Configuration error"
 
-The Wrangler secret is missing. Set it:
+The secret for the API is missing. Set it:
 
 ```bash
+# Cloudflare
 wrangler secret put APPNAME_SECRETNAME
+
+# Self-hosted: add APPNAME_SECRETNAME=value to your environment
 ```
 
 ### CORS errors
 
-The Worker handles CORS automatically. Make sure you're making requests from an allowed origin.
+The proxy handles CORS automatically. Make sure you're making requests from an allowed origin, and that the API does not need `credentials: true`.
 
 ### "Unknown API endpoint"
 
@@ -752,7 +784,7 @@ Check that the API name matches your config:
 
 ```js
 apis: {
-  weather: { ... }  // Call with fetch('/myblog/weather?...')
+  weather: { ... }  // Call with env.get('weather') or fetch('/myblog/weather?...')
 }
 ```
 
@@ -813,8 +845,8 @@ const RATE_LIMIT = {
 
 ### What Makes StatEnv Unique
 
-- **Minimal setup** - Just configure a single Worker file
-- **Multi-app support** - One Worker can serve many domains
+- **Minimal setup** - Just configure a single file
+- **Multi-app support** - One proxy can serve many domains
 - **Built-in origin validation and param filtering** - Security-first design
 - **Free-tier friendly** - Cloudflare's generous limits make it ideal for indie devs
 - **Edge-native** - Global deployment with zero configuration
@@ -826,14 +858,14 @@ const RATE_LIMIT = {
 
 ## TL;DR How do I use this?
 
-1. Review `src/index.js` and configure your apps
-2. Set your secrets with `wrangler secret put`
-3. Deploy with `wrangler deploy`
-4. Replace hardcoded API keys with `fetch` calls to your Worker
+1. Configure your apps (statenv.config.json for self-hosting, or APP_CONFIG in src/index.js for Cloudflare)
+2. Set your secrets: environment variables (self-hosted) or `wrangler secret put` (Cloudflare)
+3. Run it: `statenv serve` or `wrangler deploy`
+4. Call your APIs with the client helper (`statenv/client`) or plain `fetch`
 5. Test
 
 ---
 
 **Keep your secrets secret.**
 
-Ready to deploy? Run `wrangler deploy`
+Ready to deploy? Run `wrangler deploy`, or `statenv serve` to self-host.
