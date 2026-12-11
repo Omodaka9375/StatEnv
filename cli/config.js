@@ -5,7 +5,7 @@
 
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -46,8 +46,11 @@ export function writeConfig(config, filename = '.statenvrc') {
 
 /**
  * Read the main worker config from src/index.js
+ * Imports the worker module and reads its exported APP_CONFIG.
+ * Safe in Node: caches/env are only touched inside fetch(), so the module
+ * has no top-level runtime side effects.
  */
-export function readWorkerConfig() {
+export async function readWorkerConfig() {
   const workerPath = join(process.cwd(), 'src', 'index.js');
 
   if (!existsSync(workerPath)) {
@@ -55,33 +58,9 @@ export function readWorkerConfig() {
   }
 
   try {
-    const content = readFileSync(workerPath, 'utf-8');
-
-    // Extract APP_CONFIG using regex
-    const configMatch = content.match(/const\s+APP_CONFIG\s*=\s*({[\s\S]*?});/);
-
-    if (!configMatch) {
-      return null;
-    }
-
-    // Parse the config (this is a simplified approach)
-    // In production, you might want to use a proper JS parser
-    const configStr = configMatch[1];
-
-    // Remove comments
-    const cleanedConfig = configStr.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
-
-    // Try to parse as JSON-like structure
-    // This is a hack - better to use actual JS parser
-    try {
-      // Replace single quotes with double quotes
-      const jsonStr = cleanedConfig.replace(/'/g, '"').replace(/(\w+):/g, '"$1":');
-
-      return JSON.parse(jsonStr);
-    } catch {
-      // If direct parsing fails, return raw match for validation purposes
-      return { raw: configStr, parsed: false };
-    }
+    const mod = await import(pathToFileURL(workerPath).href);
+    const config = mod.APP_CONFIG;
+    return config && typeof config === 'object' ? config : null;
   } catch (error) {
     throw new Error(`Failed to read worker config: ${error.message}`);
   }
@@ -175,6 +154,14 @@ export function validateConfig(config) {
       if (['POST', 'PUT', 'PATCH'].includes(apiConfig.method) && apiConfig.bodyFields) {
         if (!Array.isArray(apiConfig.bodyFields)) {
           errors.push(`${prefix}: bodyFields must be an array`);
+        }
+      }
+
+      // Validate secret placement
+      if (apiConfig.auth !== undefined) {
+        const { in: authIn, name } = apiConfig.auth || {};
+        if (!['query', 'header', 'body'].includes(authIn) || typeof name !== 'string' || !name) {
+          errors.push(`${prefix}: auth must be { in: 'query' | 'header' | 'body', name: string }`);
         }
       }
 

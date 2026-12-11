@@ -212,6 +212,9 @@ const APP_CONFIG = {
         params: ['param1', 'param2'], // Allowed query params (GET)
         bodyFields: ['field1', 'field2'], // Allowed body fields (POST)
         cache: 300, // Cache seconds (optional)
+        // Optional secret placement. Default: query param "key" (GET),
+        // body field "key" (POST). Override for APIs like Stripe:
+        auth: { in: 'header', name: 'Authorization' }, // 'query' | 'header' | 'body'
       },
     },
   },
@@ -463,6 +466,8 @@ apis: {
 2. **Subsequent requests**: Worker → Cache → Return (instant!)
 3. **After cache expires**: Repeat from step 1
 
+Note: only GET requests are cached (the Cache API does not cache other methods), and the cache key contains only the whitelisted params plus the path, so junk query params never cause duplicate cache entries.
+
 **Benefits:**
 
 - ✅ **Reduces API calls** - Save money on external API usage
@@ -509,6 +514,7 @@ const RATE_LIMIT = {
 
 **Features:**
 
+- ✅ **Global by default** - Uses Cloudflare's Rate Limiting binding (see `wrangler.toml`), so the limit holds across isolates in each Cloudflare location (approximate, like all edge rate limiters). Per-isolate in-memory counting remains as fallback for local dev and tests.
 - ✅ **Per-IP rate limiting** - Each IP gets its own quota
 - ✅ **Standard headers** - Returns `X-RateLimit-*` headers
 - ✅ **429 responses** - Clear "Too Many Requests" errors

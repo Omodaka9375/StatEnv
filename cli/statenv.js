@@ -284,24 +284,22 @@ async function deployCommand(dryRun = false) {
 
     // Validate configuration first
     log('Validating configuration...', 'info');
-    const config = readWorkerConfig();
+    const config = await readWorkerConfig();
 
     if (!config) {
       log('No configuration found in src/index.js', 'error');
       return;
     }
 
-    if (config.parsed !== false) {
-      const result = validateConfig(config);
-      if (!result.valid) {
-        log('Configuration has errors. Fix them before deploying:', 'error');
-        result.errors.forEach((err) => console.log(`  ✗ ${err}`));
-        console.log('');
-        log('Run "statenv validate" for details', 'info');
-        return;
-      }
-      log('Configuration is valid ✓', 'success');
+    const result = validateConfig(config);
+    if (!result.valid) {
+      log('Configuration has errors. Fix them before deploying:', 'error');
+      result.errors.forEach((err) => console.log(`  ✗ ${err}`));
+      console.log('');
+      log('Run "statenv validate" for details', 'info');
+      return;
     }
+    log('Configuration is valid ✓', 'success');
     console.log('');
 
     // Check if wrangler is installed
@@ -477,17 +475,11 @@ async function validateCommand() {
     console.log('');
 
     // Try to read worker config
-    const config = readWorkerConfig();
+    const config = await readWorkerConfig();
 
     if (!config) {
       log('No configuration found in src/index.js', 'error');
       log('Make sure APP_CONFIG is defined in your worker file', 'info');
-      return;
-    }
-
-    if (config.parsed === false) {
-      log('Configuration found but could not be parsed automatically', 'warning');
-      log('Manual validation recommended', 'info');
       return;
     }
 
@@ -538,9 +530,9 @@ async function listAppsCommand() {
     log('Listing apps...', 'info');
     console.log('');
 
-    const config = readWorkerConfig();
+    const config = await readWorkerConfig();
 
-    if (!config || config.parsed === false) {
+    if (!config) {
       log('Could not read configuration from src/index.js', 'error');
       return;
     }
@@ -582,9 +574,9 @@ async function removeAppCommand() {
     log('Remove App', 'warning');
     console.log('');
 
-    const config = readWorkerConfig();
+    const config = await readWorkerConfig();
 
-    if (!config || config.parsed === false) {
+    if (!config) {
       log('Could not read configuration from src/index.js', 'error');
       log('This command requires a valid configuration file', 'info');
       return;

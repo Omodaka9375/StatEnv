@@ -15,12 +15,13 @@ const RATE_LIMIT = {
 };
 
 // In-memory rate limit storage
-// Note: Resets when Worker restarts, but good enough for most use cases
+// Fallback only (per-isolate, resets on restart). In production the
+// Cloudflare Rate Limiting binding (see wrangler.toml) is used instead.
 const rateLimitStore = new Map();
 
 // App Configuration
 // Define API endpoints that this Worker will proxy
-const APP_CONFIG = {
+export const APP_CONFIG = {
   myblog: {
     origins: ['http://localhost:5500'],
     apis: {
@@ -100,15 +101,11 @@ export default {
         );
       }
 
-      // Validate origin
+      // Validate origin (strict: compare parsed origins, not string prefixes)
       const origin = request.headers.get('Origin') || '';
       const referer = request.headers.get('Referer') || '';
 
-      const isAllowed = appConfig.origins.some(
-        (allowed) => origin.startsWith(allowed) || referer.startsWith(allowed)
-      );
-
-      if (!isAllowed) {
+      if (!isOriginAllowed(appConfig.origins, origin, referer)) {
         console.log(`Blocked request from origin: ${origin || referer}`);
         return jsonResponse({ error: 'Forbidden' }, 403);
       }
@@ -116,7 +113,7 @@ export default {
       // Rate limiting
       const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
       const rateLimitKey = RATE_LIMIT.perIP ? clientIP : appName;
-      const rateLimit = checkRateLimit(rateLimitKey);
+      const rateLimit = await checkRateLimit(rateLimitKey, env);
 
       if (!rateLimit.allowed) {
         const resetIn = Math.ceil((rateLimit.resetAt - Date.now()) / 1000);
@@ -141,10 +138,10 @@ export default {
         );
       }
 
-      // Check cache first (if caching is enabled for this API)
-      if (apiConfig.cache) {
+      // Check cache first (GET only - the Cache API does not cache other methods)
+      if (apiConfig.cache && apiConfig.method === 'GET') {
         const cache = caches.default;
-        const cacheKey = new Request(request.url, request);
+        const cacheKey = buildCacheKey(request, apiConfig);
         const cachedResponse = await cache.match(cacheKey);
 
         if (cachedResponse) {
@@ -170,12 +167,15 @@ export default {
       // Build the API request
       const proxyUrl = new URL(apiConfig.url);
 
-      // Handle GET requests with query params
-      if (apiConfig.method === 'GET' && apiConfig.params) {
-        // Add key parameter (common for API keys)
-        proxyUrl.searchParams.set('key', secretValue);
+      // Secret placement. Default: query param "key" for GET, body field "key"
+      // for POST. Override per API with:
+      //   auth: { in: 'query' | 'header' | 'body', name: 'Authorization' }
+      const auth =
+        apiConfig.auth ||
+        (apiConfig.method === 'GET' ? { in: 'query', name: 'key' } : { in: 'body', name: 'key' });
 
-        // Add allowed params from client request
+      // Forward whitelisted query params (GET)
+      if (apiConfig.method === 'GET' && apiConfig.params) {
         for (const param of apiConfig.params) {
           const value = url.searchParams.get(param);
           if (value) {
@@ -197,6 +197,10 @@ export default {
         signal: controller.signal,
       };
 
+      if (auth.in === 'header') {
+        proxyOptions.headers[auth.name] = secretValue;
+      }
+
       // Handle POST requests with body
       if (apiConfig.method === 'POST' && apiConfig.bodyFields) {
         const clientBody = await request.json().catch(() => ({}));
@@ -209,16 +213,18 @@ export default {
           }
         }
 
-        // Add secret to body or headers based on API
-        allowedBody.key = secretValue;
+        // Add secret to body unless placed in query or headers above
+        if (auth.in === 'body') {
+          allowedBody[auth.name] = secretValue;
+        }
         proxyOptions.body = JSON.stringify(allowedBody);
       }
 
       // Call the real API
       try {
         const apiResponse = await fetch(proxyUrl.toString(), proxyOptions);
-        clearTimeout(timeout); // Clear timeout on success
         const apiData = await apiResponse.text();
+        clearTimeout(timeout); // Clear timeout only after the body is fully read
 
         // Create the response with caching and rate limit info
         const response = new Response(apiData, {
@@ -236,9 +242,9 @@ export default {
         });
 
         // Store in cache for future requests (if caching enabled)
-        if (apiConfig.cache && apiResponse.ok) {
+        if (apiConfig.cache && apiConfig.method === 'GET' && apiResponse.ok) {
           const cache = caches.default;
-          const cacheKey = new Request(request.url, request);
+          const cacheKey = buildCacheKey(request, apiConfig);
           // Clone response before caching (response body can only be read once)
           ctx.waitUntil(cache.put(cacheKey, response.clone()));
         }
@@ -295,6 +301,48 @@ function addCORSHeaders(response, origin) {
 }
 
 /**
+ * Strict origin check: compare parsed origins instead of string prefixes
+ * (prefix matching would let https://evilmyblog.com pass https://myblog.com)
+ */
+function isOriginAllowed(allowedOrigins, origin, referer) {
+  const allowed = [];
+  for (const entry of allowedOrigins) {
+    try {
+      allowed.push(new URL(entry).origin);
+    } catch {
+      // Invalid config entry - never treat as allowed
+    }
+  }
+
+  for (const header of [origin, referer]) {
+    if (!header) continue;
+    try {
+      if (allowed.includes(new URL(header).origin)) return true;
+    } catch {
+      // Malformed header
+    }
+  }
+  return false;
+}
+
+/**
+ * Build a normalized cache key: path + whitelisted params only, so junk
+ * query params neither vary the cache key nor leak into it. The secret is
+ * never part of the cache key.
+ */
+function buildCacheKey(request, apiConfig) {
+  const requestUrl = new URL(request.url);
+  const normalized = new URL(requestUrl.pathname, requestUrl.origin);
+  for (const param of apiConfig.params || []) {
+    const value = requestUrl.searchParams.get(param);
+    if (value !== null) {
+      normalized.searchParams.set(param, value);
+    }
+  }
+  return new Request(normalized.toString(), { method: 'GET' });
+}
+
+/**
  * Create JSON response with proper headers
  */
 function jsonResponse(data, status = 200) {
@@ -308,10 +356,29 @@ function jsonResponse(data, status = 200) {
 }
 
 /**
- * Check rate limit for a given identifier (IP or app)
+ * Check rate limit for a given identifier (IP or app).
+ * Uses the Cloudflare Rate Limiting binding when available (global across
+ * isolates, approximate per Cloudflare location). Falls back to per-isolate
+ * in-memory counting for local dev and tests.
  * Returns { allowed: boolean, remaining: number, resetAt: number }
  */
-function checkRateLimit(identifier) {
+async function checkRateLimit(identifier, env) {
+  if (env && env.RATE_LIMITER) {
+    try {
+      const { success } = await env.RATE_LIMITER.limit({ key: identifier });
+      return {
+        allowed: success,
+        remaining: success ? RATE_LIMIT.maxRequests : 0,
+        resetAt: Date.now() + RATE_LIMIT.windowMs,
+      };
+    } catch {
+      // Binding misconfigured - fall back to in-memory limiting
+    }
+  }
+  return checkRateLimitInMemory(identifier);
+}
+
+function checkRateLimitInMemory(identifier) {
   const now = Date.now();
   const key = identifier;
 

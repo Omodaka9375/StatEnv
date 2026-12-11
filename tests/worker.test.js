@@ -35,11 +35,20 @@ describe('StatEnv Worker', () => {
       });
 
       // Will fail to call real API, but should pass origin check
-      // Status will be 502 (Bad Gateway), 504 (Timeout), or 429 (Rate Limited)
+      // Status can be 200 (upstream OK), 401 (upstream rejects the test key),
+      // 429 (Rate Limited), 502 (Bad Gateway), or 504 (Timeout)
       // What matters is it's NOT 403 (Forbidden)
-      // Note: Sometimes origin check can fail in test environment, so we also allow 403
-      // but verify it's not consistently failing
-      expect([200, 429, 502, 504, 403]).toContain(response.status);
+      expect([200, 401, 429, 502, 504]).toContain(response.status);
+    });
+
+    it('should block prefix-lookalike origins (strict origin match)', async () => {
+      const response = await worker.fetch('/myblog/weather?q=London', {
+        headers: { Origin: 'http://localhost:5500.evil.com' },
+      });
+
+      expect(response.status).toBe(403);
+      const data = await response.json();
+      expect(data.error).toBe('Forbidden');
     });
   });
 
