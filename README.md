@@ -316,6 +316,27 @@ StatEnv/
     └── worker.test.js     <- Integration tests
 ```
 
+## Self-Hosting (Node.js)
+
+No Cloudflare required. The same Worker handler runs on Node 22 with a ~100-line adapter:
+
+```bash
+node src/serve.js          # listens on 127.0.0.1:8080
+```
+
+- Secrets come from environment variables (`PORT` for the listen port, plus your `{APPNAME}_{SECRETNAME}` keys). In production, use a root-owned `0600` EnvironmentFile (see `deploy/statenv.service`).
+- The server binds to `127.0.0.1` only. TLS goes in front: see `deploy/Caddyfile` (Caddy provisions automatic HTTPS).
+- Caching is an in-memory shim in the same process, which means it is truly global (on Cloudflare it is per-isolate).
+- Rate limiting is in-memory per IP and global in a single process.
+
+Example deployment files live in `deploy/`:
+
+```bash
+sudo cp deploy/statenv.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now statenv
+sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
+```
+
 ---
 
 ## Monitoring
@@ -712,7 +733,7 @@ const RATE_LIMIT = {
 
 ---
 
-## Next Steps
+## TL;DR How do I use this?
 
 1. Review `src/index.js` and configure your apps
 2. Set your secrets with `wrangler secret put`
