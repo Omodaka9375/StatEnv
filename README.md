@@ -2,6 +2,15 @@
 
 Keep your API keys where they belong: on the server.
 
+```bash
+npm install -g statenv
+```
+
+Two ways to run it:
+
+- **Cloudflare Worker** (recommended): deploy to Cloudflare's edge. See [Deployment](#deployment).
+- **Self-hosted** (no Cloudflare): `statenv serve` runs the same proxy on Node.js. See [Self-Hosting (Node.js)](#self-hosting-nodejs).
+
 ## What Is StatEnv?
 
 StatEnv is a Cloudflare Worker that proxies API requests for your static websites. Instead of exposing API keys in your frontend code, the Worker keeps secrets secure and makes API calls on your behalf.
