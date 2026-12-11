@@ -1,14 +1,12 @@
-# 🔐 StatEnv - Secure API Proxy for Static Apps
+# StatEnv - Secure API Proxy for Static Apps
 
-**Keep your API keys where they belong!**
+Keep your API keys where they belong: on the server.
 
----
+## What Is StatEnv?
 
-## 🎯 What Is StatEnv?
+StatEnv is a Cloudflare Worker that proxies API requests for your static websites. Instead of exposing API keys in your frontend code, the Worker keeps secrets secure and makes API calls on your behalf.
 
-StatEnv is a **Cloudflare Worker that proxies API requests** for your static websites. Instead of exposing API keys in your frontend code, the Worker keeps secrets secure and makes API calls on your behalf.
-
-### ❌ The Problem
+### The Problem
 
 Traditional approaches expose secrets in the browser:
 
@@ -18,14 +16,14 @@ const apiKey = 'sk_live_abc123';
 const data = await fetch(`https://api.example.com?key=${apiKey}`);
 ```
 
-Even using `.env` files doesn't help - the secrets get bundled into JavaScript:
+Even using `.env` files does not help - the secrets get bundled into JavaScript:
 
 ```js
 // Still INSECURE: Bundled into client JavaScript!
-const apiKey = import.meta.env.VITE_API_KEY; // → becomes "sk_live_abc123"
+const apiKey = import.meta.env.VITE_API_KEY; // -> becomes "sk_live_abc123"
 ```
 
-### ✅ The Solution
+### The Solution
 
 StatEnv keeps secrets on the server and proxies requests:
 
@@ -38,7 +36,7 @@ const data = await response.json();
 
 ---
 
-## 🧑‍💻 CLI Tool
+## CLI Tool
 
 StatEnv includes an interactive CLI for easy setup and management:
 
@@ -64,7 +62,7 @@ See [cli/README.md](cli/README.md) for complete CLI documentation.
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### 1. Configure API Endpoints
 
@@ -135,68 +133,68 @@ Just use plain `fetch` - no library needed!
 
 ---
 
-## 🔒 How It Works
+## How It Works
 
 ### Traditional Approach (INSECURE)
 
 ```
-Browser → External API (with exposed secret) ❌
+Browser -> External API (with exposed secret)
 ```
 
 - Secrets bundled in JavaScript
-- Users can extract from DevTools/localStorage
+- Users can extract from DevTools or localStorage
 - XSS attacks can steal secrets
 
 ### StatEnv Approach (SECURE)
 
 ```
-Browser → StatEnv Worker → External API (with secret) ✅
+Browser -> StatEnv Worker -> External API (with secret)
 ```
 
-- Secrets stay on Cloudflare Worker
+- Secrets stay on the Cloudflare Worker
 - Users never see the API keys
 - Origin validation prevents abuse
 
 ### Request Flow
 
 1. **Client calls Worker**: `env.get('weather', { q: 'London' })`
-2. **Worker validates origin**: Checks if request is from allowed domain
+2. **Worker validates origin**: Checks if request is from an allowed domain
 3. **Worker adds secret**: Fetches `MYBLOG_WEATHER_KEY` from secure storage
 4. **Worker calls real API**: `api.weatherapi.com?key=SECRET&q=London`
-5. **Worker returns data**: Client gets response, never sees the key
+5. **Worker returns data**: Client gets the response, never the key
 
 ---
 
-## ✅ Benefits
+## Benefits
 
 ### vs Traditional .env Files
 
-| Feature                    | .env (Bundled)   | StatEnv Proxy       |
-| -------------------------- | ---------------- | ------------------- |
-| **Secrets in browser**     | ❌ Yes (bundled) | ✅ No (server-only) |
-| **Extractable by users**   | ❌ Yes           | ✅ No               |
-| **Rotate without rebuild** | ❌ No            | ✅ Yes              |
-| **Origin validation**      | ❌ No            | ✅ Yes              |
-| **Rate limiting**          | ❌ No            | ✅ Yes (built-in)   |
-| **Edge caching**           | ❌ No            | ✅ Yes (global)     |
-| **Actually secure**        | ❌ No            | ✅ Yes              |
+| Feature                    | .env (Bundled) | StatEnv Proxy    |
+| -------------------------- | -------------- | ---------------- |
+| **Secrets in browser**     | Yes (bundled)  | No (server-only) |
+| **Extractable by users**   | Yes            | No               |
+| **Rotate without rebuild** | No             | Yes              |
+| **Origin validation**      | No             | Yes              |
+| **Rate limiting**          | No             | Yes (built-in)   |
+| **Edge caching**           | No             | Yes (global)     |
+| **Actually secure**        | No             | Yes              |
 
 ### Key Advantages
 
-- 🔒 **Actually secure** - Secrets never leave the server
-- 🚫 **No DevTools exposure** - Users can't extract keys
-- ⚡ **Fast** - Global edge caching reduces API calls
-- 🔥 **Rate limiting** - Prevents abuse per IP or app
-- 🎯 **Multi-app** - One Worker serves many static sites
-- 💰 **Cost saving** - Cache reduces external API usage
-- 🆓 **Free tier friendly** - Cloudflare's generous limits
-- 🔄 **Easy rotation** - Update secrets without redeploying sites
-- 🛡️ **Origin validation** - Only whitelisted domains can access
-- 📊 **Monitorable** - Track API usage per app
+- **Actually secure** - Secrets never leave the server
+- **No DevTools exposure** - Users cannot extract keys
+- **Fast** - Global edge caching reduces API calls
+- **Rate limiting** - Prevents abuse per IP or app
+- **Multi-app** - One Worker serves many static sites
+- **Cost saving** - Cache reduces external API usage
+- **Free tier friendly** - Cloudflare's generous limits
+- **Easy rotation** - Update secrets without redeploying sites
+- **Origin validation** - Only whitelisted domains can access
+- **Monitorable** - Track API usage per app
 
 ---
 
-## 📖 Configuration Guide
+## Configuration Guide
 
 ### App Structure
 
@@ -232,6 +230,24 @@ wrangler secret put MYBLOG_WEATHER_KEY
 # For app "myshop" and secret "STRIPE_KEY"
 wrangler secret put MYSHOP_STRIPE_KEY
 ```
+
+### Secret Placement
+
+By default the Worker sends the secret as a query parameter named `key` for GET requests and as a body field named `key` for POST requests. To target APIs that expect credentials elsewhere, set the optional `auth` property:
+
+```js
+apis: {
+  stripe: {
+    url: 'https://api.stripe.com/v1/payment_intents',
+    secret: 'MYSHOP_STRIPE_KEY',
+    method: 'POST',
+    bodyFields: ['amount', 'currency'],
+    auth: { in: 'header', name: 'Authorization' },
+  }
+}
+```
+
+Supported values for `in` are `query`, `header`, and `body`. The `name` value is the query parameter, header, or body field name the upstream API expects.
 
 ### GET Requests
 
@@ -279,30 +295,30 @@ await env.post('analytics', {
 
 ---
 
-## 🗂️ Project Structure
+## Project Structure
 
 ```
-StaticEnv/
-├── README.md              ← You are here
-├── LICENSE                ← Apache 2.0
-├── wrangler.toml          ← Worker configuration
-├── package.json           ← npm scripts
+StatEnv/
+├── README.md              <- You are here
+├── LICENSE                <- Apache 2.0
+├── wrangler.toml          <- Worker configuration
+├── package.json           <- npm scripts
 │
 ├── src/
-│   └── index.js           ← Worker proxy code
+│   └── index.js           <- Worker proxy code
 │
 ├── docs/
-│   ├── MONITORING.md      ← Complete monitoring guide
-│   └── MONITORING_QUICK_REF.md ← Quick reference
+│   ├── MONITORING.md      <- Complete monitoring guide
+│   └── MONITORING_QUICK_REF.md <- Quick reference
 │
 └── tests/
-    ├── README.md          ← Test documentation
-    └── worker.test.js     ← Integration tests
+    ├── README.md          <- Test documentation
+    └── worker.test.js     <- Integration tests
 ```
 
 ---
 
-## 📊 Monitoring
+## Monitoring
 
 ### Real-Time Logs (Zero Overhead)
 
@@ -320,19 +336,19 @@ wrangler tail --search "Cache"
 wrangler tail --search "Rate limit"
 ```
 
-**See [docs/MONITORING.md](docs/MONITORING.md) for complete guide or [docs/MONITORING_QUICK_REF.md](docs/MONITORING_QUICK_REF.md) for quick reference.**
+**See [docs/MONITORING.md](docs/MONITORING.md) for the complete guide or [docs/MONITORING_QUICK_REF.md](docs/MONITORING_QUICK_REF.md) for a quick reference.**
 
 ### Cloudflare Analytics (Free)
 
-View detailed analytics in Cloudflare Dashboard:
+View detailed analytics in the Cloudflare Dashboard:
 
-- Dashboard → Workers & Pages → statenv → Analytics
+- Dashboard -> Workers & Pages -> statenv -> Analytics
 - Request volume, error rates, response times
 - Geographic distribution, status codes
 
 ---
 
-## 🧪 Testing
+## Testing
 
 ### Run Tests
 
@@ -349,24 +365,23 @@ pnpm run test:watch
 
 ### Test Coverage
 
-- ✅ Origin validation (403 for unauthorized)
-- ✅ Route validation (404 for unknown)
-- ✅ Rate limiting (429 after limit)
-- ✅ CORS handling (OPTIONS preflight)
-- ✅ Response headers (X-StatEnv-_, X-RateLimit-_)
-- ✅ Error handling (proper JSON errors)
+- Origin validation (403 for unauthorized, including prefix-lookalike domains)
+- Route validation (404 for unknown)
+- Rate limiting (429 after limit)
+- CORS handling (OPTIONS preflight)
+- Response headers (X-StatEnv-_, X-RateLimit-_)
+- Error handling (proper JSON errors)
 
 See [tests/README.md](tests/README.md) for details.
 
 ---
 
-## 🚀 Deployment
+## Deployment
 
 ### 1. Install Dependencies
 
 ```bash
 pnpm install
-# or npm install
 ```
 
 ### 2. Login to Cloudflare
@@ -390,12 +405,11 @@ wrangler secret put APPNAME_SECRETNAME
 
 ```bash
 pnpm run deploy
-# or npm run deploy
 ```
 
 ---
 
-## 💡 Usage Examples
+## Usage Examples
 
 ### Weather API (GET)
 
@@ -406,7 +420,7 @@ const APP_NAME = 'myblog';
 // Get weather for London
 const response = await fetch(`${WORKER_URL}/${APP_NAME}/weather?q=London`);
 const weather = await response.json();
-console.log(`${weather.location.name}: ${weather.current.temp_c}°C`);
+console.log(`${weather.location.name}: ${weather.current.temp_c}C`);
 ```
 
 ### Analytics Tracking (POST)
@@ -445,7 +459,7 @@ await fetch(`${WORKER_URL}/${APP_NAME}/analytics`, {
 
 ---
 
-## ⚡ Performance Features
+## Performance Features
 
 ### Worker-Side Caching
 
@@ -462,19 +476,19 @@ apis: {
 
 **How it works:**
 
-1. **First request**: Worker → External API → Cache + Return
-2. **Subsequent requests**: Worker → Cache → Return (instant!)
+1. **First request**: Worker -> External API -> Cache + Return
+2. **Subsequent requests**: Worker -> Cache -> Return (instant)
 3. **After cache expires**: Repeat from step 1
 
-Note: only GET requests are cached (the Cache API does not cache other methods), and the cache key contains only the whitelisted params plus the path, so junk query params never cause duplicate cache entries.
+Only GET requests are cached (the Cache API does not cache other methods). The cache key contains the request path plus the whitelisted params only, so unrelated query parameters never create duplicate cache entries, and the secret is never part of the key.
 
 **Benefits:**
 
-- ✅ **Reduces API calls** - Save money on external API usage
-- ✅ **Faster responses** - Cached responses return instantly
-- ✅ **Global edge cache** - Shared across all Cloudflare regions
-- ✅ **Respects rate limits** - Don't spam external APIs
-- ✅ **Free** - Cloudflare Cache API is included
+- **Reduces API calls** - Save money on external API usage
+- **Faster responses** - Cached responses return instantly
+- **Global edge cache** - Shared across all Cloudflare regions
+- **Respects rate limits** - Does not spam external APIs
+- **Free** - Cloudflare Cache API is included
 
 **Cache headers:**
 
@@ -496,7 +510,7 @@ apis: {
 
 ---
 
-## 🔐 Security Features
+## Security Features
 
 ### Rate Limiting
 
@@ -514,12 +528,10 @@ const RATE_LIMIT = {
 
 **Features:**
 
-- ✅ **Global by default** - Uses Cloudflare's Rate Limiting binding (see `wrangler.toml`), so the limit holds across isolates in each Cloudflare location (approximate, like all edge rate limiters). Per-isolate in-memory counting remains as fallback for local dev and tests.
-- ✅ **Per-IP rate limiting** - Each IP gets its own quota
-- ✅ **Standard headers** - Returns `X-RateLimit-*` headers
-- ✅ **429 responses** - Clear "Too Many Requests" errors
-- ✅ **In-memory** - Fast, no external dependencies
-- ✅ **Auto-cleanup** - Expired entries removed automatically
+- **Global by default** - Uses Cloudflare's Rate Limiting binding (see `wrangler.toml`), so the limit holds across isolates in each Cloudflare location. Like all edge rate limiters, it is approximate. Per-isolate in-memory counting remains as a fallback for local development and tests.
+- **Per-IP rate limiting** - Each IP gets its own quota
+- **Standard headers** - Returns `X-RateLimit-*` headers
+- **429 responses** - Clear "Too Many Requests" errors
 
 **Response headers:**
 
@@ -532,7 +544,7 @@ Retry-After: 45  (only on 429 errors)
 
 ### Origin Validation
 
-Only requests from whitelisted domains are allowed:
+Only requests from whitelisted domains are allowed. Origins are compared as parsed URL origins (strict equality), so a lookalike domain such as `https://evilmyblog.com` cannot pass a `https://myblog.com` rule:
 
 ```js
 myblog: {
@@ -572,35 +584,35 @@ Each app/API can use different secrets. If one is compromised, others remain saf
 
 ---
 
-## ❓ FAQ
+## FAQ
 
-**Q: Is this more secure than .env files?**  
+**Q: Is this more secure than .env files?**
 A: **Yes!** With .env, secrets are bundled into JavaScript where users can extract them. With StatEnv, secrets never leave the Worker.
 
-**Q: Does this add latency?**  
+**Q: Does this add latency?**
 A: First request adds ~20-50ms for the proxy hop. But with caching enabled, subsequent requests are served from Cloudflare's edge cache and are actually **faster** than calling the API directly!
 
-**Q: Can users still abuse my APIs?**  
+**Q: Can users still abuse my APIs?**
 A: You can add rate limiting in the Worker (per origin, per IP, etc.). Much harder to abuse than exposed keys.
 
-**Q: What if my Worker goes down?**  
+**Q: What if my Worker goes down?**
 A: Cloudflare Workers have 99.99%+ uptime. Much more reliable than exposing keys that can be stolen forever.
 
-**Q: How many API calls can I make?**  
+**Q: How many API calls can I make?**
 A: Cloudflare free tier allows 100,000 requests/day. Plenty for most use cases.
 
-**Q: Can I use this with any API?**  
+**Q: Can I use this with any API?**
 A: Yes! Just configure the endpoint URL, method, and parameters in the Worker config.
 
-**Q: What about API rate limits?**  
+**Q: What about API rate limits?**
 A: The built-in caching dramatically reduces external API calls. If 1000 users request weather data within 5 minutes, the external API is only called once!
 
-**Q: How much does caching save?**  
+**Q: How much does caching save?**
 A: Example: Weather API costs $0.0001 per request. Without caching, 10,000 requests = $1. With 5-minute caching, maybe 100 requests = $0.01. **99% cost reduction!**
 
 ---
 
-## 🆘 Troubleshooting
+## Troubleshooting
 
 ### "Forbidden" error
 
@@ -644,7 +656,7 @@ if (response.status === 429) {
 }
 ```
 
-To adjust limits, edit `RATE_LIMIT` in `src/index.js`:
+To adjust limits, edit `RATE_LIMIT` in `src/index.js` and the `[[ratelimits]]` block in `wrangler.toml`:
 
 ```js
 const RATE_LIMIT = {
@@ -655,7 +667,7 @@ const RATE_LIMIT = {
 
 ---
 
-## 🧩 Similar Tools & Alternatives
+## Similar Tools & Alternatives
 
 ### 1. Netlify Functions
 
@@ -687,29 +699,29 @@ const RATE_LIMIT = {
 - **Similarities:** Secure API proxying possible.
 - **Differences:** Tied to Firebase ecosystem; not ideal for generic static sites.
 
-### 🔐 What Makes StatEnv Unique
+### What Makes StatEnv Unique
 
-- ✅ **Minimal setup** - Just configure a single Worker file
-- ✅ **Multi-app support** - One Worker can serve many domains
-- ✅ **Built-in origin validation and param filtering** - Security-first design
-- ✅ **Free-tier friendly** - Cloudflare's generous limits make it ideal for indie devs
-- ✅ **Edge-native** - Global deployment with zero configuration
-- ✅ **No framework lock-in** - Works with any static site generator
-- ✅ **Simple configuration** - No complex build processes or middleware
-- ✅ **Production-ready** - Built-in rate limiting, caching, and monitoring
-
----
-
-## 🎯 Next Steps
-
-1. ✅ Review `src/index.js` and configure your apps
-2. ✅ Set your secrets with `wrangler secret put`
-3. ✅ Deploy with `wrangler deploy`
-4. ✅ Replace hardcoded API keys with `fetch` calls to your Worker
-5. ✅ Test
+- **Minimal setup** - Just configure a single Worker file
+- **Multi-app support** - One Worker can serve many domains
+- **Built-in origin validation and param filtering** - Security-first design
+- **Free-tier friendly** - Cloudflare's generous limits make it ideal for indie devs
+- **Edge-native** - Global deployment with zero configuration
+- **No framework lock-in** - Works with any static site generator
+- **Simple configuration** - No complex build processes or middleware
+- **Production-ready** - Built-in rate limiting, caching, and monitoring
 
 ---
 
-**Keep your secrets secret! 🔐**
+## Next Steps
+
+1. Review `src/index.js` and configure your apps
+2. Set your secrets with `wrangler secret put`
+3. Deploy with `wrangler deploy`
+4. Replace hardcoded API keys with `fetch` calls to your Worker
+5. Test
+
+---
+
+**Keep your secrets secret.**
 
 Ready to deploy? Run `wrangler deploy`
