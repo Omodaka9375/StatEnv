@@ -11,6 +11,8 @@ describe('StatEnv Worker', () => {
         MYBLOG_WEATHER_KEY: 'test-weather-key',
         MYBLOG_ANALYTICS_KEY: 'test-analytics-key',
       },
+      kv: [{ binding: 'KV', id: 'test-kv' }],
+      persist: false, // fresh rate-limit counters and KV on every run
     });
   });
 
@@ -79,6 +81,87 @@ describe('StatEnv Worker', () => {
       expect(response.status).toBe(404);
       const data = await response.json();
       expect(data.error).toBe('Unknown API endpoint');
+    });
+  });
+
+  describe('Storage (KV)', () => {
+    it('should store, read, and delete a value', async () => {
+      const origin = { Origin: 'http://localhost:5500' };
+
+      const put = await worker.fetch('/myblog/kv/counter', {
+        method: 'PUT',
+        headers: origin,
+        body: '42',
+      });
+      expect(put.status).toBe(200);
+
+      const get = await worker.fetch('/myblog/kv/counter', { headers: origin });
+      expect(get.status).toBe(200);
+      expect(await get.text()).toBe('42');
+
+      const del = await worker.fetch('/myblog/kv/counter', { method: 'DELETE', headers: origin });
+      expect(del.status).toBe(200);
+
+      const gone = await worker.fetch('/myblog/kv/counter', { headers: origin });
+      expect(gone.status).toBe(404);
+    });
+
+    it('should isolate keys per app', async () => {
+      const myblog = { Origin: 'http://localhost:5500' };
+      const myshop = { Origin: 'https://shop.com' };
+
+      await worker.fetch('/myblog/kv/shared', { method: 'PUT', headers: myblog, body: 'a' });
+      await worker.fetch('/myshop/kv/shared', { method: 'PUT', headers: myshop, body: 'b' });
+
+      const a = await worker.fetch('/myblog/kv/shared', { headers: myblog });
+      expect(await a.text()).toBe('a');
+      const b = await worker.fetch('/myshop/kv/shared', { headers: myshop });
+      expect(await b.text()).toBe('b');
+    });
+
+    it('should reject keys with path traversal', async () => {
+      const response = await worker.fetch('/myblog/kv/..%2Fetc', {
+        headers: { Origin: 'http://localhost:5500' },
+      });
+      expect([400, 404]).toContain(response.status);
+    });
+
+    it('should return 404 for apps without kv enabled', async () => {
+      const response = await worker.fetch('/unknownapp/kv/key', {
+        headers: { Origin: 'http://localhost:5500' },
+      });
+      expect(response.status).toBe(404);
+    });
+  });
+
+  describe('Client Helper', () => {
+    it('should proxy GET and KV through createClient', async () => {
+      const { createClient } = await import('../src/client.js');
+      const base = `http://127.0.0.1:${worker.port}`;
+      const env = createClient({
+        baseUrl: base,
+        appName: 'myblog',
+        origin: 'http://localhost:5500', // browsers send Origin automatically; Node does not
+      });
+
+      const weatherPromise = env.get('weather', { q: 'London' });
+      await expect(weatherPromise).rejects.toMatchObject({ status: 401 }); // upstream rejects the fake test key
+
+      await env.kv.put('client-test', 'hello');
+      const value = await env.kv.get('client-test');
+      expect(value).toBe('hello');
+    });
+
+    it('should throw with status on errors', async () => {
+      const { createClient } = await import('../src/client.js');
+      const base = `http://127.0.0.1:${worker.port}`;
+      const env = createClient({
+        baseUrl: base,
+        appName: 'myblog',
+        origin: 'http://localhost:5500',
+      });
+
+      await expect(env.get('unknownapi')).rejects.toMatchObject({ status: 404 });
     });
   });
 

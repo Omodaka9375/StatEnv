@@ -111,6 +111,14 @@ export function validateConfig(config) {
       warnings.push(`${appName}: no APIs defined`);
     }
 
+    // Validate storage flag
+    if (appConfig.kv !== undefined && typeof appConfig.kv !== 'boolean') {
+      errors.push(`${appName}: kv must be a boolean`);
+    }
+    if (appConfig.kv && 'kv' in (appConfig.apis || {})) {
+      errors.push(`${appName}: API name "kv" is reserved for storage`);
+    }
+
     // Validate each API
     for (const [apiName, apiConfig] of Object.entries(appConfig.apis)) {
       const prefix = `${appName}.${apiName}`;

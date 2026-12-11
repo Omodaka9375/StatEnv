@@ -24,6 +24,7 @@ const rateLimitStore = new Map();
 export const APP_CONFIG = {
   myblog: {
     origins: ['http://localhost:5500'],
+    kv: true, // enables /myblog/kv/{key} storage
     apis: {
       weather: {
         url: 'https://api.weatherapi.com/v1/current.json',
@@ -42,6 +43,7 @@ export const APP_CONFIG = {
   },
   myshop: {
     origins: ['https://shop.com', 'http://localhost:8080'],
+    kv: true,
     apis: {
       stripe: {
         url: 'https://api.stripe.com/v1/payment_intents',
@@ -91,7 +93,7 @@ async function handleRequest(request, env, ctx, config) {
       );
     }
 
-    const [appName, apiName] = pathParts;
+    const [appName, apiName, ...keyParts] = pathParts;
 
     // Validate app exists
     const appConfig = config[appName];
@@ -105,16 +107,18 @@ async function handleRequest(request, env, ctx, config) {
       );
     }
 
-    // Validate API exists
+    // Validate API exists (the "kv" name is reserved when storage is enabled)
     const apiConfig = appConfig.apis[apiName];
     if (!apiConfig) {
-      return jsonResponse(
-        {
-          error: 'Unknown API endpoint',
-          availableApis: Object.keys(appConfig.apis),
-        },
-        404
-      );
+      if (!(apiName === 'kv' && appConfig.kv)) {
+        return jsonResponse(
+          {
+            error: 'Unknown API endpoint',
+            availableApis: Object.keys(appConfig.apis),
+          },
+          404
+        );
+      }
     }
 
     // Validate origin (strict: compare parsed origins, not string prefixes)
@@ -152,6 +156,11 @@ async function handleRequest(request, env, ctx, config) {
           },
         }
       );
+    }
+
+    // Key-value storage: /{app}/kv/{key} (must be enabled per app: kv: true)
+    if (apiName === 'kv') {
+      return handleKV(request, env, appName, keyParts, appConfig, origin, rateLimit);
     }
 
     // Check cache first (GET only - the Cache API does not cache other methods)
@@ -285,6 +294,85 @@ async function handleRequest(request, env, ctx, config) {
   } catch (error) {
     console.error('Worker error:', error.message, error.stack);
     return jsonResponse({ error: 'Internal server error', message: error.message }, 500);
+  }
+}
+
+/**
+ * Key-value storage. Backed by the KV binding on Cloudflare (env.KV) and a
+ * SQLite adapter in self-host mode. Keys are namespaced per app internally.
+ */
+async function handleKV(request, env, appName, keyParts, appConfig, origin, rateLimit) {
+  if (!appConfig.kv) {
+    return jsonResponse({ error: 'Storage not enabled for this app' }, 404);
+  }
+
+  const key = keyParts.join('/');
+  if (!key || key.length > 256 || !/^[a-zA-Z0-9._/-]+$/.test(key) || key.includes('..')) {
+    return jsonResponse({ error: 'Invalid key' }, 400);
+  }
+
+  if (!env.KV || typeof env.KV.get !== 'function') {
+    console.error('KV binding missing - enable storage for this deployment');
+    return jsonResponse({ error: 'Storage not configured' }, 500);
+  }
+
+  const namespacedKey = `${appName}:${key}`;
+  const method = request.method;
+  const rateHeaders = {
+    'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
+    'X-RateLimit-Remaining': rateLimit.remaining.toString(),
+    'X-RateLimit-Reset': rateLimit.resetAt.toString(),
+  };
+
+  try {
+    if (method === 'GET') {
+      const value = await env.KV.get(namespacedKey);
+      if (value === null || value === undefined) {
+        return addCORSHeaders(
+          new Response(JSON.stringify({ error: 'Not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json', ...rateHeaders },
+          }),
+          origin
+        );
+      }
+      return addCORSHeaders(new Response(value, { headers: rateHeaders }), origin);
+    }
+
+    if (method === 'PUT' || method === 'POST') {
+      const value = await request.text();
+      if (value.length > 1024 * 1024) {
+        return addCORSHeaders(
+          new Response(JSON.stringify({ error: 'Value too large (1 MB limit)' }), {
+            status: 413,
+            headers: { 'Content-Type': 'application/json', ...rateHeaders },
+          }),
+          origin
+        );
+      }
+      await env.KV.put(namespacedKey, value);
+      return addCORSHeaders(
+        new Response(JSON.stringify({ ok: true, key }), {
+          headers: { 'Content-Type': 'application/json', ...rateHeaders },
+        }),
+        origin
+      );
+    }
+
+    if (method === 'DELETE') {
+      await env.KV.delete(namespacedKey);
+      return addCORSHeaders(
+        new Response(JSON.stringify({ ok: true, key }), {
+          headers: { 'Content-Type': 'application/json', ...rateHeaders },
+        }),
+        origin
+      );
+    }
+
+    return jsonResponse({ error: 'Method not allowed' }, 405);
+  } catch (error) {
+    console.error('KV error:', error.message);
+    return jsonResponse({ error: 'Storage error' }, 500);
   }
 }
 

@@ -28,6 +28,13 @@ period = 60
 # List secrets: wrangler secret list
 # Delete secret: wrangler secret delete SECRETNAME
 
+# Optional: Key-value storage (/{app}/kv/{key} endpoints for apps with kv: true)
+# Create a namespace, then uncomment and set the id:
+#   wrangler kv namespace create KV
+# [[kv_namespaces]]
+# binding = "KV"
+# id = "<your-namespace-id>"
+
 # Optional: Custom domain
 # Uncomment and configure to use your own domain instead of workers.dev
 # routes = [

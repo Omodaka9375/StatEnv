@@ -2,9 +2,10 @@
 /**
  * StatEnv self-host entrypoint for Node.js.
  *
- * Runs the same Worker handler on Node. Three adapters, nothing else:
+ * Runs the same Worker handler on Node. Adapters, nothing else:
  * - env: process.env (secrets via EnvironmentFile in production)
  * - caches.default: in-memory shim (single process, so truly global)
+ * - KV storage: SQLite-backed env.KV (statenv-kv.db, or STATENV_KV_DB path)
  * - config: statenv.config.json (or .statenvrc / .statenv.json) in the
  *   current directory, or the path in STATENV_CONFIG. Without a config
  *   file, the APP_CONFIG baked into the package is used.
@@ -19,6 +20,34 @@ import { pathToFileURL } from 'node:url';
 import worker, { createFetch } from './index.js';
 
 const CONFIG_FILES = ['statenv.config.json', '.statenvrc', '.statenv.json'];
+
+/**
+ * SQLite-backed KV adapter matching the Cloudflare KV binding API
+ * (get/put/delete). One database file; the worker namespaces keys per app.
+ * Uses node:sqlite (Node 22+).
+ */
+async function createSqliteKV(dbPath) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)');
+  const getStmt = db.prepare('SELECT value FROM kv WHERE key = ?');
+  const putStmt = db.prepare(
+    'INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  );
+  const delStmt = db.prepare('DELETE FROM kv WHERE key = ?');
+  return {
+    async get(key) {
+      const row = getStmt.get(key);
+      return row ? row.value : null;
+    },
+    async put(key, value) {
+      putStmt.run(key, value);
+    },
+    async delete(key) {
+      delStmt.run(key);
+    },
+  };
+}
 
 // Node has no Cache API. Store small text payloads with their TTL.
 // The worker only caches GET responses and always passes a clone, so the
@@ -64,7 +93,7 @@ function loadConfigFile() {
   return { config: null, source: null };
 }
 
-async function handle(req, res, handler) {
+async function handle(req, res, handler, env) {
   try {
     const host = req.headers.host || `127.0.0.1:${res.socket.localPort}`;
     const url = `http://${host}${req.url}`;
@@ -83,7 +112,7 @@ async function handle(req, res, handler) {
       body,
     });
 
-    const response = await handler(request, process.env, {
+    const response = await handler(request, env, {
       waitUntil: (promise) => promise.catch(() => {}),
     });
 
@@ -101,11 +130,23 @@ async function handle(req, res, handler) {
 /**
  * Start the self-hosted server. Returns the http.Server.
  * Config: pass an explicit app config object, or null to use the
- * APP_CONFIG baked into the package.
+ * APP_CONFIG baked into the package. A SQLite KV adapter is attached
+ * asynchronously; until it is ready, kv endpoints return 500.
  */
 export function start({ port = Number(process.env.PORT) || 8080, config = null } = {}) {
   const handler = config ? createFetch(config) : worker.fetch;
-  const server = createServer((req, res) => handle(req, res, handler));
+  const env = { ...process.env };
+
+  const dbPath = process.env.STATENV_KV_DB || resolve(process.cwd(), 'statenv-kv.db');
+  createSqliteKV(dbPath)
+    .then((kv) => {
+      env.KV = kv;
+    })
+    .catch((error) => {
+      console.warn(`KV storage unavailable (${error.message}) - apps with kv: true will 500`);
+    });
+
+  const server = createServer((req, res) => handle(req, res, handler, env));
   server.listen(port, '127.0.0.1', () => {
     console.log(
       `StatEnv listening on http://127.0.0.1:${port} (loopback only - put TLS in front, see deploy/Caddyfile)`

@@ -203,6 +203,50 @@ Browser -> StatEnv Worker -> External API (with secret)
 
 ---
 
+## Client Helper
+
+Skip hand-built URLs. `createClient` works in the browser (ESM) and Node 18+, with zero dependencies:
+
+```js
+import { createClient } from 'statenv/src/client.js';
+// or in a browser, straight from the npm package via a CDN:
+// import { createClient } from 'https://cdn.jsdelivr.net/npm/statenv@1/src/client.js';
+
+const env = createClient({
+  baseUrl: 'https://statenv.example.com',
+  appName: 'myblog',
+  origin: 'https://myblog.com', // optional: browsers send Origin automatically, Node does not
+});
+
+const weather = await env.get('weather', { q: 'London' });
+await env.post('analytics', { event: 'page_view' });
+await env.kv.put('visits', 1); // requires kv: true for the app
+const visits = await env.kv.get('visits');
+```
+
+Non-2xx responses throw an `Error` with `status` and the parsed body as `data`.
+
+## Storage (Key-Value)
+
+Apps can get simple state without a backend. Enable per app with `kv: true`, then use `/{app}/kv/{key}`:
+
+```js
+const APP_CONFIG = {
+  myblog: {
+    origins: ['https://myblog.com'],
+    kv: true, // enables GET/PUT/DELETE /myblog/kv/{key}
+    apis: { ... },
+  },
+};
+```
+
+- **Cloudflare**: create a namespace (`wrangler kv namespace create KV`) and uncomment the `[[kv_namespaces]]` block in `wrangler.toml`.
+- **Self-host**: automatic. `src/serve.js` attaches a SQLite-backed adapter (`statenv-kv.db` in the working directory, override with `STATENV_KV_DB`). Requires Node 22+.
+- Keys are namespaced per app internally; allowed characters are letters, digits, `.` `_` `/` `-` (no `..`), max 256 chars. Values are capped at 1 MB.
+- All storage endpoints pass through the same origin check, rate limiting, and CORS as API routes.
+
+---
+
 ## Configuration Guide
 
 ### App Structure
