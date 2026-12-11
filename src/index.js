@@ -25,6 +25,7 @@ export const APP_CONFIG = {
   myblog: {
     origins: ['http://localhost:5500'],
     kv: true, // enables /myblog/kv/{key} storage
+    publish: 'MYBLOG_PUBLISH_TOKEN', // enables /myblog/publish/{key} (CMS writes)
     apis: {
       weather: {
         url: 'https://api.weatherapi.com/v1/current.json',
@@ -107,10 +108,12 @@ async function handleRequest(request, env, ctx, config) {
       );
     }
 
-    // Validate API exists (the "kv" name is reserved when storage is enabled)
+    // Validate API exists (the "kv" and "publish" names are reserved when enabled)
     const apiConfig = appConfig.apis[apiName];
     if (!apiConfig) {
-      if (!(apiName === 'kv' && appConfig.kv)) {
+      const reserved =
+        (apiName === 'kv' && appConfig.kv) || (apiName === 'publish' && appConfig.publish);
+      if (!reserved) {
         return jsonResponse(
           {
             error: 'Unknown API endpoint',
@@ -161,6 +164,12 @@ async function handleRequest(request, env, ctx, config) {
     // Key-value storage: /{app}/kv/{key} (must be enabled per app: kv: true)
     if (apiName === 'kv') {
       return handleKV(request, env, appName, keyParts, appConfig, origin, rateLimit);
+    }
+
+    // Content publishing: /{app}/publish/{key} (must be enabled per app:
+    // publish: 'APP_PUBLISH_TOKEN'). Speaks the CMS adapter protocol.
+    if (apiName === 'publish') {
+      return handlePublish(request, env, appName, keyParts, appConfig, origin, rateLimit);
     }
 
     // Check cache first (GET only - the Cache API does not cache other methods)
@@ -410,6 +419,130 @@ async function handleKV(request, env, appName, keyParts, appConfig, origin, rate
   } catch (error) {
     console.error('KV error:', error.message);
     return jsonResponse({ error: 'Storage error' }, 500);
+  }
+}
+
+/** Constant-time string compare (token checks must not leak via timing). */
+function tokensEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/** Parse a stored publish value into { snapshot, version }. Plain values get version null. */
+function unwrapPublishValue(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && 'snapshot' in parsed && 'version' in parsed) {
+      return parsed;
+    }
+    return { snapshot: parsed, version: null };
+  } catch {
+    return { snapshot: raw, version: null };
+  }
+}
+
+/**
+ * Content publishing endpoint for CMS clients (e.g. RatatUI's cfAdapter).
+ * Protocol: GET returns { snapshot, version } (public, 404 when missing);
+ * PUT with JSON body and optional X-Version header requires the app's
+ * publish token as Bearer auth, returns { version }; a stale X-Version
+ * yields 409 with the current { snapshot, version }. DELETE requires the
+ * token too. Values are stored as { snapshot, version } envelopes in KV.
+ * appConfig.publish is the name of the secret holding the token.
+ */
+async function handlePublish(request, env, appName, keyParts, appConfig, origin, rateLimit) {
+  if (!appConfig.publish) {
+    return jsonResponse({ error: 'Publishing not enabled for this app' }, 404);
+  }
+
+  const key = keyParts.join('/');
+  if (!key || key.length > 256 || !/^[a-zA-Z0-9._/-]+$/.test(key) || key.includes('..')) {
+    return jsonResponse({ error: 'Invalid key' }, 400);
+  }
+
+  if (!env.KV || typeof env.KV.get !== 'function') {
+    console.error('KV binding missing - enable storage for this deployment');
+    return jsonResponse({ error: 'Storage not configured' }, 500);
+  }
+
+  const namespacedKey = `${appName}:${key}`;
+  const method = request.method;
+  const rateHeaders = {
+    'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
+    'X-RateLimit-Remaining': rateLimit.remaining.toString(),
+    'X-RateLimit-Reset': rateLimit.resetAt.toString(),
+  };
+  const cors = (status, body) =>
+    addCORSHeaders(
+      new Response(body === undefined ? null : JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json', ...rateHeaders },
+      }),
+      origin,
+      appConfig.credentials
+    );
+
+  try {
+    if (method === 'GET') {
+      const raw = await env.KV.get(namespacedKey);
+      if (raw === null || raw === undefined) {
+        return cors(404, { error: 'Not found' });
+      }
+      return cors(200, unwrapPublishValue(raw));
+    }
+
+    // Writes are authenticated with the app's publish token
+    const expected = env[appConfig.publish];
+    if (!expected || typeof expected !== 'string') {
+      console.error(`Publish token ${appConfig.publish} not configured`);
+      return cors(500, { error: 'Publishing not configured' });
+    }
+    const auth = request.headers.get('Authorization') || '';
+    const provided = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    if (!provided || !tokensEqual(provided, expected)) {
+      return cors(401, { error: 'Unauthorized' });
+    }
+
+    if (method === 'PUT') {
+      let snapshot;
+      try {
+        snapshot = JSON.parse(await request.text());
+      } catch {
+        return cors(400, { error: 'Body must be JSON' });
+      }
+
+      const clientVersion = request.headers.get('X-Version') || null;
+      const current = await env.KV.get(namespacedKey);
+      if (current !== null && current !== undefined) {
+        const { snapshot: serverSnapshot, version: serverVersion } = unwrapPublishValue(current);
+        if (serverVersion && serverVersion !== clientVersion) {
+          // Stale write: hand back the current state so the client can rebase
+          return cors(409, {
+            error: 'Version conflict',
+            snapshot: serverSnapshot,
+            version: serverVersion,
+          });
+        }
+      }
+
+      const version = crypto.randomUUID();
+      await env.KV.put(namespacedKey, JSON.stringify({ snapshot, version }));
+      return cors(200, { ok: true, version });
+    }
+
+    if (method === 'DELETE') {
+      await env.KV.delete(namespacedKey);
+      return cors(200, { ok: true, key });
+    }
+
+    return cors(405, { error: 'Method not allowed' });
+  } catch (error) {
+    console.error('Publish error:', error.message);
+    return cors(500, { error: 'Publishing error' });
   }
 }
 

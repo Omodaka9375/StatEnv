@@ -2,6 +2,7 @@
   "myblog": {
     "origins": ["https://myblog.com", "http://localhost:3000"],
     "kv": true,
+    "publish": "MYBLOG_PUBLISH_TOKEN",
     "apis": {
       "weather": {
         "url": "https://api.weatherapi.com/v1/current.json",

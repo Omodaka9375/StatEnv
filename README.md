@@ -235,6 +235,36 @@ const visits = await env.kv.get('visits');
 
 Non-2xx responses throw an `Error` with `status` and the parsed body as `data`.
 
+### Publishing (CMS Content)
+
+For CMS clients that need versioned, authenticated writes (e.g. RatatUI's `cfAdapter`), enable publishing per app. `publish` is the name of the secret holding a write token:
+
+```js
+const APP_CONFIG = {
+  myblog: {
+    origins: ['https://myblog.com'],
+    kv: true,
+    publish: 'MYBLOG_PUBLISH_TOKEN', // enables /myblog/publish/{key}
+    apis: { ... },
+  },
+};
+```
+
+The endpoint speaks the CMS adapter protocol:
+
+```
+GET  /{app}/publish/{key}                     -> { snapshot, version } | 404 (public)
+PUT  /{app}/publish/{key}                     -> { version }
+     headers: Authorization: Bearer <token>, X-Version: <current version>
+     body:    the snapshot as JSON
+     stale X-Version -> 409 { error, snapshot, version } (current state, for rebasing)
+```
+
+- Reads are public (visitors get the content); writes require the token (editors). The token is compared in constant time.
+- Every write stores the snapshot in a `{ snapshot, version }` envelope and returns a fresh version, so two editors cannot silently overwrite each other.
+- Values are capped at 1 MB and pass through the same origin check and rate limiting as everything else.
+- Self-host token: set the `MYBLOG_PUBLISH_TOKEN` environment variable. Cloudflare: `wrangler secret put MYBLOG_PUBLISH_TOKEN`.
+
 ## Storage (Key-Value)
 
 Apps can get simple state without a backend. Enable per app with `kv: true`, then use `/{app}/kv/{key}`:

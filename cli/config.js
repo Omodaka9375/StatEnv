@@ -188,6 +188,17 @@ export function validateConfig(config) {
         errors.push(`${prefix}: passCookies must be a boolean`);
       }
 
+      // Validate publishing (token secret name)
+      if (
+        appConfig.publish !== undefined &&
+        (typeof appConfig.publish !== 'string' || !appConfig.publish)
+      ) {
+        errors.push(`${appName}: publish must be a non-empty string (secret name)`);
+      }
+      if (appConfig.publish && apiName === 'publish') {
+        errors.push(`${appName}: API name "publish" is reserved for publishing`);
+      }
+
       // Validate secret placement
       if (apiConfig.auth !== undefined) {
         const { in: authIn, name } = apiConfig.auth || {};
