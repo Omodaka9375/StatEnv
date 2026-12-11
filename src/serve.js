@@ -2,18 +2,23 @@
 /**
  * StatEnv self-host entrypoint for Node.js.
  *
- * Runs the exact same Worker handler on Node. Two adapters, nothing else:
+ * Runs the same Worker handler on Node. Three adapters, nothing else:
  * - env: process.env (secrets via EnvironmentFile in production)
  * - caches.default: in-memory shim (single process, so truly global)
+ * - config: statenv.config.json (or .statenvrc / .statenv.json) in the
+ *   current directory, or the path in STATENV_CONFIG. Without a config
+ *   file, the APP_CONFIG baked into the package is used.
  *
  * TLS is expected to be terminated by a reverse proxy. See deploy/Caddyfile.
  */
 
 import { createServer } from 'node:http';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import worker from './index.js';
+import worker, { createFetch } from './index.js';
 
-const PORT = Number(process.env.PORT) || 8080;
+const CONFIG_FILES = ['statenv.config.json', '.statenvrc', '.statenv.json'];
 
 // Node has no Cache API. Store small text payloads with their TTL.
 // The worker only caches GET responses and always passes a clone, so the
@@ -47,9 +52,21 @@ globalThis.caches = {
   },
 };
 
-async function handle(req, res) {
+function loadConfigFile() {
+  const explicit = process.env.STATENV_CONFIG;
+  const candidates = explicit ? [explicit] : CONFIG_FILES;
+  for (const file of candidates) {
+    const path = resolve(process.cwd(), file);
+    if (existsSync(path)) {
+      return { config: JSON.parse(readFileSync(path, 'utf-8')), source: path };
+    }
+  }
+  return { config: null, source: null };
+}
+
+async function handle(req, res, handler) {
   try {
-    const host = req.headers.host || `127.0.0.1:${PORT}`;
+    const host = req.headers.host || `127.0.0.1:${res.socket.localPort}`;
     const url = `http://${host}${req.url}`;
 
     // Buffer the body (proxy payloads are small JSON; no streaming needed)
@@ -66,7 +83,7 @@ async function handle(req, res) {
       body,
     });
 
-    const response = await worker.fetch(request, process.env, {
+    const response = await handler(request, process.env, {
       waitUntil: (promise) => promise.catch(() => {}),
     });
 
@@ -81,16 +98,33 @@ async function handle(req, res) {
   }
 }
 
-// Only auto-start when run directly (node src/serve.js). Importable for tests.
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const server = createServer(handle);
-  server.listen(PORT, '127.0.0.1', () => {
+/**
+ * Start the self-hosted server. Returns the http.Server.
+ * Config: pass an explicit app config object, or null to use the
+ * APP_CONFIG baked into the package.
+ */
+export function start({ port = Number(process.env.PORT) || 8080, config = null } = {}) {
+  const handler = config ? createFetch(config) : worker.fetch;
+  const server = createServer((req, res) => handle(req, res, handler));
+  server.listen(port, '127.0.0.1', () => {
     console.log(
-      `StatEnv listening on http://127.0.0.1:${PORT} (loopback only - put TLS in front, see deploy/Caddyfile)`
+      `StatEnv listening on http://127.0.0.1:${port} (loopback only - put TLS in front, see deploy/Caddyfile)`
     );
   });
 
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => server.close(() => process.exit(0)));
   }
+  return server;
+}
+
+// Only auto-start when run directly (node src/serve.js). Importable for tests.
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const { config, source } = loadConfigFile();
+  if (source) {
+    console.log(`Using config from ${source}`);
+  } else {
+    console.log('No config file found - using the default APP_CONFIG baked into the package');
+  }
+  start({ config });
 }

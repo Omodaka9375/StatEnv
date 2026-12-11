@@ -318,12 +318,22 @@ StatEnv/
 
 ## Self-Hosting (Node.js)
 
-No Cloudflare required. The same Worker handler runs on Node 22 with a ~100-line adapter:
+No Cloudflare required. Install the CLI and serve from any directory that has a `statenv.config.json` (same shape as `APP_CONFIG`):
+
+```bash
+npm install -g statenv
+
+# in your project directory, next to statenv.config.json
+PORT=8080 MYBLOG_WEATHER_KEY=... statenv serve
+```
+
+Or without a global install, from a clone of this repo:
 
 ```bash
 node src/serve.js          # listens on 127.0.0.1:8080
 ```
 
+- Configuration is read from `statenv.config.json` (or `.statenvrc`, `.statenv.json`) in the current directory, or the path in `STATENV_CONFIG`. Without a config file, the default `APP_CONFIG` baked into the package is used.
 - Secrets come from environment variables (`PORT` for the listen port, plus your `{APPNAME}_{SECRETNAME}` keys). In production, use a root-owned `0600` EnvironmentFile (see `deploy/statenv.service`).
 - The server binds to `127.0.0.1` only. TLS goes in front: see `deploy/Caddyfile` (Caddy provisions automatic HTTPS).
 - Caching is an in-memory shim in the same process, which means it is truly global (on Cloudflare it is per-isolate).

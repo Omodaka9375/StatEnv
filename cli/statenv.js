@@ -398,6 +398,7 @@ Commands:
   secrets add       Add a new secret
   test              Run tests
   tail              Watch real-time logs
+  serve             Run self-hosted server (no Cloudflare, Node.js)
   version           Show version
   help              Show this help message
 
@@ -412,6 +413,7 @@ Examples:
   statenv secrets list          # List all secrets
   statenv secrets add           # Add a new secret
   statenv tail                  # Watch logs
+  statenv serve                 # Self-host: serve on 127.0.0.1:8080
   statenv test                  # Run tests
 
 Documentation:
@@ -455,6 +457,43 @@ async function testCommand() {
       log('Tests failed', 'error');
     }
   } finally {
+    closeReadline();
+  }
+}
+
+async function serveCommand() {
+  try {
+    log('Starting self-hosted StatEnv server', 'info');
+    console.log('');
+
+    // Config: JSON config file in cwd, else the package's default APP_CONFIG
+    const json = readConfig();
+    const { start } = await import(new URL('../src/serve.js', import.meta.url));
+
+    if (json) {
+      const result = validateConfig(json);
+      if (!result.valid) {
+        log('Configuration has errors. Fix them before serving:', 'error');
+        result.errors.forEach((err) => console.log(`  ✗ ${err}`));
+        return;
+      }
+      start({ config: json });
+      console.log('');
+      log('Config file loaded. Set secrets as environment variables:', 'info');
+      Object.values(json).forEach((app) => {
+        Object.values(app.apis || {}).forEach((api) => {
+          console.log(`  ${api.secret}`);
+        });
+      });
+      console.log('');
+      log('Press Ctrl+C to stop', 'info');
+    } else {
+      log('No statenv.config.json found - using default APP_CONFIG from the package', 'warning');
+      start({});
+      log('Press Ctrl+C to stop', 'info');
+    }
+  } catch (error) {
+    log(`Failed to start server: ${error.message}`, 'error');
     closeReadline();
   }
 }
@@ -674,6 +713,10 @@ async function main() {
 
       case 'test':
         await testCommand();
+        break;
+
+      case 'serve':
+        await serveCommand();
         break;
 
       case 'version':

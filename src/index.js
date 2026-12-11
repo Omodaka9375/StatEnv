@@ -55,223 +55,238 @@ export const APP_CONFIG = {
 
 export default {
   async fetch(request, env, ctx) {
-    // Handle CORS preflight
-    if (request.method === 'OPTIONS') {
-      return handleCORS(request);
-    }
-
-    try {
-      const url = new URL(request.url);
-      const pathParts = url.pathname.split('/').filter(Boolean);
-
-      // Route: /{appName}/{apiName}
-      if (pathParts.length < 2) {
-        return jsonResponse(
-          {
-            error: 'Invalid route. Use /{appName}/{apiName}',
-            example: '/myblog/weather?q=London',
-          },
-          404
-        );
-      }
-
-      const [appName, apiName] = pathParts;
-
-      // Validate app exists
-      const appConfig = APP_CONFIG[appName];
-      if (!appConfig) {
-        return jsonResponse(
-          {
-            error: 'Unknown app',
-            availableApps: Object.keys(APP_CONFIG),
-          },
-          404
-        );
-      }
-
-      // Validate API exists
-      const apiConfig = appConfig.apis[apiName];
-      if (!apiConfig) {
-        return jsonResponse(
-          {
-            error: 'Unknown API endpoint',
-            availableApis: Object.keys(appConfig.apis),
-          },
-          404
-        );
-      }
-
-      // Validate origin (strict: compare parsed origins, not string prefixes)
-      const origin = request.headers.get('Origin') || '';
-      const referer = request.headers.get('Referer') || '';
-
-      if (!isOriginAllowed(appConfig.origins, origin, referer)) {
-        console.log(`Blocked request from origin: ${origin || referer}`);
-        return jsonResponse({ error: 'Forbidden' }, 403);
-      }
-
-      // Rate limiting
-      const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
-      const rateLimitKey = RATE_LIMIT.perIP ? clientIP : appName;
-      const rateLimit = await checkRateLimit(rateLimitKey, env);
-
-      if (!rateLimit.allowed) {
-        const resetIn = Math.ceil((rateLimit.resetAt - Date.now()) / 1000);
-        console.log(`Rate limit exceeded for ${rateLimitKey}`);
-        return new Response(
-          JSON.stringify({
-            error: 'Too Many Requests',
-            message: `Rate limit exceeded. Try again in ${resetIn} seconds.`,
-            retryAfter: resetIn,
-          }),
-          {
-            status: 429,
-            headers: {
-              'Content-Type': 'application/json',
-              'Retry-After': resetIn.toString(),
-              'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
-              'X-RateLimit-Remaining': '0',
-              'X-RateLimit-Reset': rateLimit.resetAt.toString(),
-              'Access-Control-Allow-Origin': origin || '*',
-            },
-          }
-        );
-      }
-
-      // Check cache first (GET only - the Cache API does not cache other methods)
-      if (apiConfig.cache && apiConfig.method === 'GET') {
-        const cache = caches.default;
-        const cacheKey = buildCacheKey(request, apiConfig);
-        const cachedResponse = await cache.match(cacheKey);
-
-        if (cachedResponse) {
-          console.log(`Cache HIT for ${appName}/${apiName}`);
-          // Add rate limit headers to cached response
-          const response = new Response(cachedResponse.body, cachedResponse);
-          response.headers.set('X-Cache', 'HIT');
-          response.headers.set('X-RateLimit-Limit', RATE_LIMIT.maxRequests.toString());
-          response.headers.set('X-RateLimit-Remaining', rateLimit.remaining.toString());
-          response.headers.set('X-RateLimit-Reset', rateLimit.resetAt.toString());
-          return addCORSHeaders(response, origin);
-        }
-        console.log(`Cache MISS for ${appName}/${apiName}`);
-      }
-
-      // Get the secret for this API
-      const secretValue = env[apiConfig.secret];
-      if (!secretValue) {
-        console.error(`Secret ${apiConfig.secret} not found`);
-        return jsonResponse({ error: 'Configuration error' }, 500);
-      }
-
-      // Build the API request
-      const proxyUrl = new URL(apiConfig.url);
-
-      // Secret placement. Default: query param "key" for GET, body field "key"
-      // for POST. Override per API with:
-      //   auth: { in: 'query' | 'header' | 'body', name: 'Authorization' }
-      const auth =
-        apiConfig.auth ||
-        (apiConfig.method === 'GET' ? { in: 'query', name: 'key' } : { in: 'body', name: 'key' });
-
-      // Forward whitelisted query params (GET)
-      if (apiConfig.method === 'GET' && apiConfig.params) {
-        for (const param of apiConfig.params) {
-          const value = url.searchParams.get(param);
-          if (value) {
-            proxyUrl.searchParams.set(param, value);
-          }
-        }
-      }
-
-      // Make the proxied request with timeout
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000); // 10 second timeout
-
-      const proxyOptions = {
-        method: apiConfig.method,
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'StatEnv-Proxy/1.0',
-        },
-        signal: controller.signal,
-      };
-
-      if (auth.in === 'header') {
-        proxyOptions.headers[auth.name] = secretValue;
-      }
-
-      // Handle POST requests with body
-      if (apiConfig.method === 'POST' && apiConfig.bodyFields) {
-        const clientBody = await request.json().catch(() => ({}));
-        const allowedBody = {};
-
-        // Only pass whitelisted fields
-        for (const field of apiConfig.bodyFields) {
-          if (field in clientBody) {
-            allowedBody[field] = clientBody[field];
-          }
-        }
-
-        // Add secret to body unless placed in query or headers above
-        if (auth.in === 'body') {
-          allowedBody[auth.name] = secretValue;
-        }
-        proxyOptions.body = JSON.stringify(allowedBody);
-      }
-
-      // Call the real API
-      try {
-        const apiResponse = await fetch(proxyUrl.toString(), proxyOptions);
-        const apiData = await apiResponse.text();
-        clearTimeout(timeout); // Clear timeout only after the body is fully read
-
-        // Create the response with caching and rate limit info
-        const response = new Response(apiData, {
-          status: apiResponse.status,
-          headers: {
-            'Content-Type': apiResponse.headers.get('Content-Type') || 'application/json',
-            'Cache-Control': apiConfig.cache ? `public, max-age=${apiConfig.cache}` : 'no-cache',
-            'X-StatEnv-App': appName,
-            'X-StatEnv-API': apiName,
-            'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
-            'X-RateLimit-Remaining': rateLimit.remaining.toString(),
-            'X-RateLimit-Reset': rateLimit.resetAt.toString(),
-            'X-Cache': 'MISS',
-          },
-        });
-
-        // Store in cache for future requests (if caching enabled)
-        if (apiConfig.cache && apiConfig.method === 'GET' && apiResponse.ok) {
-          const cache = caches.default;
-          const cacheKey = buildCacheKey(request, apiConfig);
-          // Clone response before caching (response body can only be read once)
-          ctx.waitUntil(cache.put(cacheKey, response.clone()));
-        }
-
-        return addCORSHeaders(response, origin);
-      } catch (fetchError) {
-        clearTimeout(timeout);
-
-        // Handle timeout specifically
-        if (fetchError.name === 'AbortError') {
-          console.error(`Timeout calling ${appName}/${apiName}`);
-          return jsonResponse(
-            { error: 'Gateway Timeout', message: 'External API took too long to respond' },
-            504
-          );
-        }
-
-        // Handle other fetch errors
-        console.error(`Fetch error for ${appName}/${apiName}:`, fetchError.message);
-        return jsonResponse({ error: 'Bad Gateway', message: 'Failed to reach external API' }, 502);
-      }
-    } catch (error) {
-      console.error('Worker error:', error.message, error.stack);
-      return jsonResponse({ error: 'Internal server error', message: error.message }, 500);
-    }
+    return handleRequest(request, env, ctx, APP_CONFIG);
   },
 };
+
+/**
+ * Build a fetch handler from an explicit app config object.
+ * Used for self-hosting (npm install, config from statenv.config.json).
+ * Shape: { appName: { origins: [...], apis: { apiName: {...} } } }
+ */
+export function createFetch(appConfig) {
+  return async function fetch(request, env, ctx) {
+    return handleRequest(request, env, ctx, appConfig);
+  };
+}
+
+async function handleRequest(request, env, ctx, config) {
+  // Handle CORS preflight
+  if (request.method === 'OPTIONS') {
+    return handleCORS(request);
+  }
+
+  try {
+    const url = new URL(request.url);
+    const pathParts = url.pathname.split('/').filter(Boolean);
+
+    // Route: /{appName}/{apiName}
+    if (pathParts.length < 2) {
+      return jsonResponse(
+        {
+          error: 'Invalid route. Use /{appName}/{apiName}',
+          example: '/myblog/weather?q=London',
+        },
+        404
+      );
+    }
+
+    const [appName, apiName] = pathParts;
+
+    // Validate app exists
+    const appConfig = config[appName];
+    if (!appConfig) {
+      return jsonResponse(
+        {
+          error: 'Unknown app',
+          availableApps: Object.keys(config),
+        },
+        404
+      );
+    }
+
+    // Validate API exists
+    const apiConfig = appConfig.apis[apiName];
+    if (!apiConfig) {
+      return jsonResponse(
+        {
+          error: 'Unknown API endpoint',
+          availableApis: Object.keys(appConfig.apis),
+        },
+        404
+      );
+    }
+
+    // Validate origin (strict: compare parsed origins, not string prefixes)
+    const origin = request.headers.get('Origin') || '';
+    const referer = request.headers.get('Referer') || '';
+
+    if (!isOriginAllowed(appConfig.origins, origin, referer)) {
+      console.log(`Blocked request from origin: ${origin || referer}`);
+      return jsonResponse({ error: 'Forbidden' }, 403);
+    }
+
+    // Rate limiting
+    const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const rateLimitKey = RATE_LIMIT.perIP ? clientIP : appName;
+    const rateLimit = await checkRateLimit(rateLimitKey, env);
+
+    if (!rateLimit.allowed) {
+      const resetIn = Math.ceil((rateLimit.resetAt - Date.now()) / 1000);
+      console.log(`Rate limit exceeded for ${rateLimitKey}`);
+      return new Response(
+        JSON.stringify({
+          error: 'Too Many Requests',
+          message: `Rate limit exceeded. Try again in ${resetIn} seconds.`,
+          retryAfter: resetIn,
+        }),
+        {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            'Retry-After': resetIn.toString(),
+            'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
+            'X-RateLimit-Remaining': '0',
+            'X-RateLimit-Reset': rateLimit.resetAt.toString(),
+            'Access-Control-Allow-Origin': origin || '*',
+          },
+        }
+      );
+    }
+
+    // Check cache first (GET only - the Cache API does not cache other methods)
+    if (apiConfig.cache && apiConfig.method === 'GET') {
+      const cache = caches.default;
+      const cacheKey = buildCacheKey(request, apiConfig);
+      const cachedResponse = await cache.match(cacheKey);
+
+      if (cachedResponse) {
+        console.log(`Cache HIT for ${appName}/${apiName}`);
+        // Add rate limit headers to cached response
+        const response = new Response(cachedResponse.body, cachedResponse);
+        response.headers.set('X-Cache', 'HIT');
+        response.headers.set('X-RateLimit-Limit', RATE_LIMIT.maxRequests.toString());
+        response.headers.set('X-RateLimit-Remaining', rateLimit.remaining.toString());
+        response.headers.set('X-RateLimit-Reset', rateLimit.resetAt.toString());
+        return addCORSHeaders(response, origin);
+      }
+      console.log(`Cache MISS for ${appName}/${apiName}`);
+    }
+
+    // Get the secret for this API
+    const secretValue = env[apiConfig.secret];
+    if (!secretValue) {
+      console.error(`Secret ${apiConfig.secret} not found`);
+      return jsonResponse({ error: 'Configuration error' }, 500);
+    }
+
+    // Build the API request
+    const proxyUrl = new URL(apiConfig.url);
+
+    // Secret placement. Default: query param "key" for GET, body field "key"
+    // for POST. Override per API with:
+    //   auth: { in: 'query' | 'header' | 'body', name: 'Authorization' }
+    const auth =
+      apiConfig.auth ||
+      (apiConfig.method === 'GET' ? { in: 'query', name: 'key' } : { in: 'body', name: 'key' });
+
+    // Forward whitelisted query params (GET)
+    if (apiConfig.method === 'GET' && apiConfig.params) {
+      for (const param of apiConfig.params) {
+        const value = url.searchParams.get(param);
+        if (value) {
+          proxyUrl.searchParams.set(param, value);
+        }
+      }
+    }
+
+    // Make the proxied request with timeout
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000); // 10 second timeout
+
+    const proxyOptions = {
+      method: apiConfig.method,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'StatEnv-Proxy/1.0',
+      },
+      signal: controller.signal,
+    };
+
+    if (auth.in === 'header') {
+      proxyOptions.headers[auth.name] = secretValue;
+    }
+
+    // Handle POST requests with body
+    if (apiConfig.method === 'POST' && apiConfig.bodyFields) {
+      const clientBody = await request.json().catch(() => ({}));
+      const allowedBody = {};
+
+      // Only pass whitelisted fields
+      for (const field of apiConfig.bodyFields) {
+        if (field in clientBody) {
+          allowedBody[field] = clientBody[field];
+        }
+      }
+
+      // Add secret to body unless placed in query or headers above
+      if (auth.in === 'body') {
+        allowedBody[auth.name] = secretValue;
+      }
+      proxyOptions.body = JSON.stringify(allowedBody);
+    }
+
+    // Call the real API
+    try {
+      const apiResponse = await fetch(proxyUrl.toString(), proxyOptions);
+      const apiData = await apiResponse.text();
+      clearTimeout(timeout); // Clear timeout only after the body is fully read
+
+      // Create the response with caching and rate limit info
+      const response = new Response(apiData, {
+        status: apiResponse.status,
+        headers: {
+          'Content-Type': apiResponse.headers.get('Content-Type') || 'application/json',
+          'Cache-Control': apiConfig.cache ? `public, max-age=${apiConfig.cache}` : 'no-cache',
+          'X-StatEnv-App': appName,
+          'X-StatEnv-API': apiName,
+          'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
+          'X-RateLimit-Remaining': rateLimit.remaining.toString(),
+          'X-RateLimit-Reset': rateLimit.resetAt.toString(),
+          'X-Cache': 'MISS',
+        },
+      });
+
+      // Store in cache for future requests (if caching enabled)
+      if (apiConfig.cache && apiConfig.method === 'GET' && apiResponse.ok) {
+        const cache = caches.default;
+        const cacheKey = buildCacheKey(request, apiConfig);
+        // Clone response before caching (response body can only be read once)
+        ctx.waitUntil(cache.put(cacheKey, response.clone()));
+      }
+
+      return addCORSHeaders(response, origin);
+    } catch (fetchError) {
+      clearTimeout(timeout);
+
+      // Handle timeout specifically
+      if (fetchError.name === 'AbortError') {
+        console.error(`Timeout calling ${appName}/${apiName}`);
+        return jsonResponse(
+          { error: 'Gateway Timeout', message: 'External API took too long to respond' },
+          504
+        );
+      }
+
+      // Handle other fetch errors
+      console.error(`Fetch error for ${appName}/${apiName}:`, fetchError.message);
+      return jsonResponse({ error: 'Bad Gateway', message: 'Failed to reach external API' }, 502);
+    }
+  } catch (error) {
+    console.error('Worker error:', error.message, error.stack);
+    return jsonResponse({ error: 'Internal server error', message: error.message }, 500);
+  }
+}
 
 /**
  * Handle CORS preflight requests
