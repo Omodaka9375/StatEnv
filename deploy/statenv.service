@@ -1,0 +1,38 @@
+# /etc/systemd/system/statenv.service
+# Assumes the repo at /opt/statenv and secrets in /etc/statenv.env
+# (create it with: sudo install -m 600 /dev/null /etc/statenv.env)
+#
+# /etc/statenv.env content (one KEY=value per line, no quotes):
+#   PORT=8080
+#   MYBLOG_WEATHER_KEY=...
+#   MYBLOG_ANALYTICS_KEY=...
+#
+# Enable: sudo systemctl daemon-reload && sudo systemctl enable --now statenv
+
+[Unit]
+Description=StatEnv API proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/statenv.env
+ExecStart=/usr/bin/node /opt/statenv/src/serve.js
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

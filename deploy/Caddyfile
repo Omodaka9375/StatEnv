@@ -1,0 +1,9 @@
+# /etc/caddy/Caddyfile
+# Caddy terminates TLS with automatic Let's Encrypt certificates and
+# proxies to the StatEnv Node process. It also sets X-Forwarded-For/Proto.
+#
+# Open only 80/443: sudo ufw allow 80,443/tcp
+
+proxy.example.com {
+	reverse_proxy 127.0.0.1:8080
+}

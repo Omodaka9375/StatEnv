@@ -11,6 +11,7 @@
     "src",
     "cli",
     "docs",
+    "deploy",
     "tests",
     "README.md",
     "LICENSE",
@@ -33,6 +34,7 @@
   },
   "scripts": {
     "dev": "wrangler dev",
+    "serve": "node src/serve.js",
     "deploy": "wrangler deploy",
     "tail": "wrangler tail",
     "tail:errors": "wrangler tail --status error",
