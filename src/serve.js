@@ -116,7 +116,19 @@ async function handle(req, res, handler, env) {
       waitUntil: (promise) => promise.catch(() => {}),
     });
 
-    res.writeHead(response.status, Object.fromEntries(response.headers));
+    // Use the raw array form of writeHead: it is the only way to keep
+    // multiple Set-Cookie headers (object form collapses duplicates).
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) {
+      const raw = [];
+      for (const [k, v] of Object.entries(response.headers)) {
+        if (k.toLowerCase() !== 'set-cookie') raw.push(k, v);
+      }
+      for (const cookie of cookies) raw.push('Set-Cookie', cookie);
+      res.writeHead(response.status, raw);
+    } else {
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+    }
     res.end(Buffer.from(await response.arrayBuffer()));
   } catch (error) {
     console.error('StatEnv error:', error.message);

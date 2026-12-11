@@ -265,22 +265,38 @@ async function handleRequest(request, env, ctx, config) {
       clearTimeout(timeout); // Clear timeout only after the body is fully read
 
       // Create the response with caching and rate limit info
-      const response = new Response(apiData, {
-        status: apiResponse.status,
-        headers: {
-          'Content-Type': apiResponse.headers.get('Content-Type') || 'application/json',
-          'Cache-Control': apiConfig.cache ? `public, max-age=${apiConfig.cache}` : 'no-cache',
-          'X-StatEnv-App': appName,
-          'X-StatEnv-API': apiName,
-          'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
-          'X-RateLimit-Remaining': rateLimit.remaining.toString(),
-          'X-RateLimit-Reset': rateLimit.resetAt.toString(),
-          'X-Cache': 'MISS',
-        },
+      const responseHeaders = new Headers({
+        'Content-Type': apiResponse.headers.get('Content-Type') || 'application/json',
+        'Cache-Control': apiConfig.cache ? `public, max-age=${apiConfig.cache}` : 'no-cache',
+        'X-StatEnv-App': appName,
+        'X-StatEnv-API': apiName,
+        'X-RateLimit-Limit': RATE_LIMIT.maxRequests.toString(),
+        'X-RateLimit-Remaining': rateLimit.remaining.toString(),
+        'X-RateLimit-Reset': rateLimit.resetAt.toString(),
+        'X-Cache': 'MISS',
       });
 
-      // Store in cache for future requests (if caching enabled)
-      if (apiConfig.cache && apiConfig.method === 'GET' && apiResponse.ok) {
+      // Optional cookie passthrough: copy upstream Set-Cookie headers back
+      // to the browser (per API: passCookies: true, best with credentials)
+      if (apiConfig.passCookies) {
+        for (const cookie of apiResponse.headers.getSetCookie()) {
+          responseHeaders.append('Set-Cookie', cookie);
+        }
+      }
+
+      const response = new Response(apiData, {
+        status: apiResponse.status,
+        headers: responseHeaders,
+      });
+
+      // Store in cache for future requests (if caching enabled).
+      // passCookies responses are per-user and never cached.
+      if (
+        apiConfig.cache &&
+        !apiConfig.passCookies &&
+        apiConfig.method === 'GET' &&
+        apiResponse.ok
+      ) {
         const cache = caches.default;
         const cacheKey = buildCacheKey(request, apiConfig);
         // Clone response before caching (response body can only be read once)
@@ -436,6 +452,14 @@ function handleCORS(request) {
  */
 function addCORSHeaders(response, origin, credentials = false) {
   const newResponse = new Response(response.body, response);
+
+  // Response-init copies collapse duplicate Set-Cookie headers; re-append them
+  const cookies = response.headers.getSetCookie();
+  newResponse.headers.delete('Set-Cookie');
+  for (const cookie of cookies) {
+    newResponse.headers.append('Set-Cookie', cookie);
+  }
+
   if (credentials && origin) {
     newResponse.headers.set('Access-Control-Allow-Origin', origin);
     newResponse.headers.set('Access-Control-Allow-Credentials', 'true');

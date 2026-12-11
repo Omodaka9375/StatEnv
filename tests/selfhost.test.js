@@ -7,11 +7,15 @@ import { start } from '../src/serve.js';
 import { createClient } from '../src/client.js';
 
 // Local echo upstream: answers with the request's method and headers as JSON.
+// Endpoints starting with /cookies also set two Set-Cookie headers.
 const echo = createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     res.setHeader('Content-Type', 'application/json');
+    if (req.url.startsWith('/cookies')) {
+      res.setHeader('Set-Cookie', ['session=abc; Path=/', 'theme=dark; Path=/']);
+    }
     res.end(JSON.stringify({ method: req.method, headers: req.headers }));
   });
 });
@@ -27,6 +31,7 @@ describe('Header forwarding and credentials (self-host)', () => {
 
     process.env.STATENV_KV_DB = join(mkdtempSync(join(tmpdir(), 'statenv-test-')), 'kv.db');
     process.env.DEMO_WHOAMI_KEY = 'test-secret';
+    process.env.DEMO_COOKIES_KEY = 'test-secret';
 
     const config = {
       demo: {
@@ -39,6 +44,17 @@ describe('Header forwarding and credentials (self-host)', () => {
             method: 'GET',
             passHeaders: ['Authorization', 'X-Trace'],
             auth: { in: 'header', name: 'X-Api-Key' },
+          },
+          cookies: {
+            url: `http://127.0.0.1:${echoPort}/cookies/with`,
+            secret: 'DEMO_COOKIES_KEY',
+            method: 'GET',
+            passCookies: true,
+          },
+          nocookies: {
+            url: `http://127.0.0.1:${echoPort}/cookies/without`,
+            secret: 'DEMO_COOKIES_KEY',
+            method: 'GET',
           },
         },
       },
@@ -94,6 +110,24 @@ describe('Header forwarding and credentials (self-host)', () => {
     });
 
     expect(response.status).toBe(403);
+  });
+
+  it('forwards upstream Set-Cookie when passCookies is enabled', async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/demo/cookies`, {
+      headers: { Origin: 'https://demo.test' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual(['session=abc; Path=/', 'theme=dark; Path=/']);
+  });
+
+  it('strips Set-Cookie by default', async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/demo/nocookies`, {
+      headers: { Origin: 'https://demo.test' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual([]);
   });
 
   it('preflight advertises credentials and the KV methods', async () => {

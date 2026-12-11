@@ -1,6 +1,6 @@
 {
   "name": "statenv",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Secure Cloudflare Worker API proxy for your apps",
   "main": "src/index.js",
   "type": "module",

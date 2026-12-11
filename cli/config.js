@@ -183,6 +183,11 @@ export function validateConfig(config) {
         errors.push(`${prefix}: credentials must be a boolean`);
       }
 
+      // Validate cookie passthrough
+      if (apiConfig.passCookies !== undefined && typeof apiConfig.passCookies !== 'boolean') {
+        errors.push(`${prefix}: passCookies must be a boolean`);
+      }
+
       // Validate secret placement
       if (apiConfig.auth !== undefined) {
         const { in: authIn, name } = apiConfig.auth || {};

@@ -320,6 +320,7 @@ apis: {
 ```
 
 - `passHeaders` is an explicit whitelist: only the listed headers are forwarded. Infrastructure headers (`Host`, `Content-Length`, `Connection`, `Transfer-Encoding`, `Set-Cookie`) are never forwarded even if listed.
+- `passCookies: true` copies the upstream's `Set-Cookie` headers back to the browser (use with `credentials: true`). Responses from such APIs are never cached. Off by default.
 - `credentials: true` makes the Worker answer with the exact origin echo plus `Access-Control-Allow-Credentials: true` and `Vary: Origin`, so browsers may send cookies and `Authorization` in credentialed mode. If an app sets `credentials: true`, its KV responses use it as well.
 
 In the client, pass per-user headers on each call:
