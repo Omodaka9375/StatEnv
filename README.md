@@ -265,6 +265,22 @@ PUT  /{app}/publish/{key}                     -> { version }
 - Values are capped at 1 MB and pass through the same origin check and rate limiting as everything else.
 - Self-host token: set the `MYBLOG_PUBLISH_TOKEN` environment variable. Cloudflare: `wrangler secret put MYBLOG_PUBLISH_TOKEN`.
 
+### Pairs with RatatUI
+
+The publish endpoint is built to be a zero-glue backend for [RatatUI](https://github.com/Omodaka9375/ratatui) (`@omodaka/ratat-ui`), an editable-CMS layer for static pages. Its `cfAdapter` speaks exactly this protocol - verified end to end in [tests/ratatui.test.js](tests/ratatui.test.js), including the two-editor conflict and rebase flow.
+
+One script tag on your page, no custom Worker needed:
+
+```html
+<script type="module" src="https://cdn.jsdelivr.net/npm/@omodaka/ratat-ui@0/dist/ratatui-cms.min.js"
+  data-ratatui-cms
+  data-adapter="cf"
+  data-endpoint="https://your-statenv.example.com/myblog/publish/site"
+  data-gate="always"></script>
+```
+
+You get the full stack from two libraries: RatatUI owns the editing (inline editing, CMS bar, conflict UI), StatEnv owns the storage and security (write token, origin validation, rate limiting, KV on Cloudflare or self-hosted SQLite). Visitors read; editors with the token publish.
+
 ## Storage (Key-Value)
 
 Apps can get simple state without a backend. Enable per app with `kv: true`, then use `/{app}/kv/{key}`:
